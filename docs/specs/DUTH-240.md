@@ -51,7 +51,7 @@ Reference setup for every latency criterion (AC2, AC9, AC10, AC11): a wired or W
 | OS | Reference machine |
 |---|---|
 | macOS 13+ | Apple M1, 8 GB RAM |
-| Windows 11 | 4-core x86-64 CPU from 2020 or later (Intel Core i5-1135G7 or AMD Ryzen 5 5500U class), 8 GB RAM |
+| Windows 10 22H2 and Windows 11 | 4-core x86-64 CPU from 2020 or later (Intel Core i5-1135G7 or AMD Ryzen 5 5500U class), 8 GB RAM |
 | Ubuntu 22.04/24.04 | same x86-64 class as Windows, 8 GB RAM |
 
 Latency targets must hold on every OS in the table. Measurements are recorded in the repo with the machine, OS version and providers used.
@@ -116,9 +116,117 @@ None block the spec. These decisions are taken at the plan step:
 
 - Internal alpha on the requester's team on all three OSes, with feedback collected per session.
 - A private beta follows once AC1–AC16 pass on all three OSes.
-- Updates go through the Tauri updater with a signed update feed. Rollback means re-publishing the previous version in the feed.
+- Updates go through the Tauri updater with a signed update feed. The updater never installs a lower version, so rollback means rebuilding the previous code under a higher version number, then signing and publishing it.
 - No server side, so there is no data migration to roll back. Local data uses a versioned schema with forward migrations only.
 
 ## Plan
 
-(added at the `plan` step)
+Inputs: technical design by Đông-SA (PR #2, `docs/design/DUTH-240.md`), test plan by Diễm-QA and threat model by Hoàng-Security (comments on DUTH-240). Those three are the detailed source; this section records the decisions and the delivery split.
+
+### Design summary
+
+- Tauri v2 shell. The Rust core owns audio, VAD, providers, SQLite and keychain; the Svelte UI only renders. The webview has no direct network access.
+- One pipeline per source (`remote` loopback, `mic`): capture 16 kHz → Silero VAD → streaming STT → segmenter (partial/final, language ID) → streaming translation with context and glossary → UI. Assist and notes read from SQLite on a separate pool so they never block captions. Latency budget for AC2: about 1.7 s p50, 3.2 s p90.
+- Adapters (AC12): `SttProvider`/`SttStream`, `Translator` and `ChatModel` traits in `parley-provider-api`. Adapters self-register, and a CI check fails a provider PR that touches anything outside `parley-providers/src/<kind>/<id>/**`. Generic `openai-compatible` and `whisper-http` adapters cover most new providers by configuration.
+- Capture (AC1): macOS 14.2+ Core Audio process tap, 13–14.1 ScreenCaptureKit; Windows WASAPI process loopback with endpoint fallback; Ubuntu monitor source via the PulseAudio API (works on PulseAudio and PipeWire).
+- Caption window (AC5): on Wayland, use XWayland to stay on top; without XWayland, fall back to a normal window with a notice. The window is excluded from screen share on macOS and Windows.
+- Storage (AC16): versioned SQLite schema, forward-only migrations, the app refuses a DB newer than it knows, per-session cascade delete with `secure_delete`. Keys (AC13): native `keyring` backends only, so a file fallback cannot be compiled in.
+- Provisional reference providers: Soniox and Azure AI Speech for STT, a small fast model through `openai-compatible` for translation, DeepL. Spike S5 makes the final choice. Licenses of everything Parley ships were checked for commercial use; `cargo deny` enforces it in CI.
+
+### Test plan summary
+
+- OS matrix: macOS 13 on M1 8 GB, Windows 10 22H2, Windows 11, Ubuntu 22.04 and 24.04, each Ubuntu on X11 and Wayland. Every OS and display server is scored on its own; results are never averaged across machines.
+- **Windows 10 decision:** latency is measured on Windows 10 with the same targets as Windows 11, because AC1 supports Windows 10. The reference-machine table now lists Windows 10 22H2.
+- Unit and contract tests run against fake providers, audio fixtures and a controlled clock. Acceptance of capture, OS permissions, keychain, installers and latency uses real builds on real machines; Linux CI is not evidence for macOS or Windows.
+- AC2 method: 3 independent runs per configuration, ≥ 300 phrases per run, both sources and both directions. The clock stops when the full translation is rendered. Slow samples, errors and timeouts are never dropped.
+- Evaluation set v1: 6 hours of audio (3 h scripted meetings, 2 h code-switching, 1 h FLEURS read speech under CC-BY-4.0), split 2 h dev / 4 h held-out test with no shared speakers or scripts. 100 glossary entries with ≥ 500 occurrences in the test split. Self-recorded audio needs written consent for commercial evaluation and for sending to the named providers.
+- Proposed thresholds:
+
+| Criterion | Threshold |
+|---|---|
+| AC4 language ID (X) | ≥ 95% of segments in the code-switching test split |
+| AC7 WER | EN ≤ 15%, VI ≤ 20% (syllable tokens, diacritics kept), code-switching ≤ 25% |
+| AC7 translation | 2 blind bilingual raters, 1–5 scale: mean adequacy ≥ 4 and fluency ≥ 4 per direction, ≥ 90% of segments with adequacy ≥ 4, critical errors (negation, numbers, dates, owners, invented decisions) ≤ 1% |
+| AC8 glossary | ≥ 90% overall and per direction; a hit needs both source spelling and target translation right |
+
+- Language of a mixed segment is its dominant language by labeled VI/EN token count; ties are marked and reported apart.
+- Thresholds are locked at the end of S5 using only the dev split. If a provider pair cannot meet them, Phương-CTO decides with duthaho before stage 2. Nobody lowers a bar after seeing the held-out test results.
+
+### Threat model summary
+
+Assets: other participants' speech, transcripts and notes, the user's API keys, and the integrity of installers and updates. Attackers considered: meeting participants (they control what reaches STT and the LLM), the local network, a compromised provider or update feed, other users and malware on the same machine.
+
+Controls required before private beta (H), with the sub-issue that carries each:
+
+- Only configured adapters reach the network; no content telemetry; crash reports off and free of content; webview CSP allows only IPC. (#1, #10)
+- HTTPS/WSS with certificate checks for every cloud endpoint, no "skip TLS" option. Plain `http://` only to loopback; LAN `http://` needs an explicit per-endpoint opt-in with a warning, and no API key is sent over it. Cross-origin redirects drop auth headers. (#11)
+- Keys only in the OS keychain; config stores references; no IPC command returns a key in clear, the UI only sees a masked key; keys are zeroized after use. Redaction of auth headers, query tokens and provider error bodies in logs and UI errors. (#11)
+- No raw audio on disk in any build, verified by an automated test. (#10)
+- DB directory `0700`/file `0600` (user-only ACL on Windows); session delete removes every related row and index, checkpoints the WAL and is verified by a marker search. (#10, #15)
+- Meeting text is untrusted. LLMs for translation, assist and notes have no tools, no file or network access, and no path to settings. Output is rendered as plain text, never as HTML or auto-loading markdown. Assist and notes output is schema-validated and length-limited. Suggestions are only copied, never sent or spoken automatically. (#10, #14, #15)
+- Parley opens no listening port. (#1)
+- Signed updater feed with the private key only in CI secrets on protected tags; no downgrades. (#17)
+- Logs hold metadata only by default; content-level debug logging is an explicit, warned, per-session opt-in. (#1, #10)
+
+Release-level controls (M) — signing and notarization, SHA-256 and signatures for Linux packages, SHA-pinned Actions, `cargo audit`/`cargo deny`/`npm audit` gates, SBOM, model hash checks, HTML escaping in Markdown export, consent screen naming the enabled providers — are in the acceptance criteria of #2, #12, #15 and #17.
+
+Accepted residual risk: a participant can still steer the wording of suggestions or notes through what they say. The controls above stop it from turning into actions or data leaks, and the user reads every suggestion before using it.
+
+### Decisions recorded at this step
+
+- **BYOK** for the MVP, confirmed by duthaho on 2026-12-11.
+- **Rollback** (threat T6.2): updates never install a lower version. Rollback means rebuilding the previous code under a higher version number, then signing and publishing it. The Rollout section above is updated to match.
+- **Windows 10** latency is measured, as above.
+
+### Decisions still needed from duthaho
+
+| # | Decision | Recommendation | Needed before |
+|---|---|---|---|
+| D1 | Encrypt transcripts at rest with SQLCipher (key in the keychain), or rely on OS disk encryption and document it | SQLCipher: the data is other people's speech. Consequence: with no keychain, Parley cannot store transcripts either (captions still work, history is off) | #10 (stage 2) |
+| D2 | Update feed hosting while the repo is private | A public releases-only repo | #17 (stage 4) |
+| D3 | Apple Developer and Windows code-signing accounts | — | #17 (stage 4) |
+| D4 | Resources: reference machines (or people on the team with them) for macOS, Windows 10/11 and Ubuntu; provider API keys for the benchmark (Soniox, Azure AI Speech, DeepL, one LLM endpoint); 12+ speakers from the team with signed consent for the evaluation recordings | — | Stage 1 (#3–#8) |
+
+Legal review of GDPR/PDPD obligations is out of this plan's scope; it is needed before a beta with users outside the team.
+
+### Sub-issues
+
+One issue, one PR. Every issue links back to this spec and the design. "Sec" means the PR goes through `security_review` after code review; every issue goes through `qa`.
+
+**Stage 1 — `todo`, in parallel unless a dependency is listed.** Before #1 starts, PR #2 (design) gets Trung-PM's review and Hoàng-Security's sign-off on its adapter, data-flow, storage and updater parts. The spikes and the evaluation set (#3–#9) do not wait for that.
+
+| # | Issue | Goal and acceptance | Handler | Depends on | Sec |
+|---|---|---|---|---|---|
+| 1 | App skeleton | Tauri v2 workspace per design 3.1, `parley-provider-api` traits per 3.4, minimal Tauri capabilities, CSP per the threat model, no listening port, metadata-only logging; the app opens an empty window on all 3 OS | Quốc-BE | PR #2 reviewed | yes |
+| 2 | CI and supply-chain gates | Build and test matrix on macOS, Windows, Ubuntu; SHA-pinned Actions; `cargo deny` (licenses and advisories), `cargo audit`, `npm audit` fail on High/Critical; no secrets exposed to fork PRs | Đà-DevOps | #1 | yes |
+| 3 | Spike S1: macOS capture | Exit criteria of S1 in design §7; report in `docs/spikes/S1.md` | Quốc-BE | D4 machines | no |
+| 4 | Spike S2: Windows capture | Exit criteria of S2, on Windows 10 22H2 and 11 | Quốc-BE | D4 machines | no |
+| 5 | Spike S3: Linux capture | Exit criteria of S3, Ubuntu 22.04/24.04, X11 and Wayland | Quốc-BE | D4 machines | no |
+| 6 | Spike S4: caption window | Exit criteria of S4; Wayland fallback notice; screen-share exclusion | Hiếu-FE | — | no |
+| 7 | Spike S5 + S7: benchmark harness and provider choice | `tools/bench` replays eval audio in real time; reports AC2 latency per provider pair, WER and language-ID accuracy on the dev split, local whisper real-time factor; provider retention/training terms; picks the reference STT pair, translation model and local model; locks thresholds with Diễm-QA | Quốc-BE | #8 pilot set, D4 keys | no |
+| 8 | Evaluation set v1 and rubric | Dev split first (≥ 30 min code-switching pilot early for #7), then the held-out test split; manifest with licenses, consent records and checksums; WER normalization script; translation rubric; glossary of 100 entries | Diễm-QA | D4 speakers | no |
+| 9 | Spike S6: echo without headphones | Exit criteria of S6; decision on text dedupe vs AEC, with AEC license checked if chosen | Quốc-BE | — | no |
+
+**Stage 2 — `backlog`.**
+
+| # | Issue | Goal and acceptance | Handler | Depends on | Sec |
+|---|---|---|---|---|---|
+| 10 | Live bilingual captions end to end | Capture → VAD → one cloud STT → `openai-compatible` translation → caption window on all 3 OS; SQLite store with user-only permissions and the D1 decision; no raw audio on disk (automated test); plain-text rendering; output language switch. AC1, AC2, AC3, AC5, AC6, AC16 (storage) | Quốc-BE | #1, #3–#7, #9, D1 | yes |
+| 11 | Provider settings and keychain | Generated settings UI, profiles, keychain with the no-keychain path, test connection, mid-session switch and failure handling; TLS, loopback/LAN `http://` policy, redirect and redaction rules; CI path guard for adapters. AC12 (mechanism), AC13, AC14 | Quốc-BE | #1, #2 | yes |
+
+**Stage 3 — `backlog`, in parallel.**
+
+| # | Issue | Goal and acceptance | Handler | Depends on | Sec |
+|---|---|---|---|---|---|
+| 12 | Remaining adapters | Second cloud STT, `whisper-local` (model SHA-256 checked), `whisper-http`, DeepL, each through the contract suite. AC12 | Quốc-BE | #11 | yes |
+| 13 | Glossary and code-switching | Glossary editor and its use in STT hints and translation; per-segment language ID. AC4, AC8 | Quốc-BE | #10 | no |
+| 14 | Catch-up and reply assist | Catch-up summary and 2–3 reply suggestions under the LLM controls of the threat model. AC9, AC10 | Quốc-BE | #10, #11 | yes |
+| 15 | Notes, history and consent | Bilingual notes with decisions and action items, Markdown export with HTML escaped, session history and delete, first-run consent naming the enabled providers. AC11, AC15, AC16 (delete) | Hiếu-FE | #10, #11 | yes |
+| 16 | Vietnamese and English UI | All UI strings localized; no untranslated or overflowing strings. AC17 (localization) | Hiếu-FE | #10 | no |
+
+**Stage 4 — `backlog`.**
+
+| # | Issue | Goal and acceptance | Handler | Depends on | Sec |
+|---|---|---|---|---|---|
+| 17 | Release pipeline | Signed and notarized .dmg, signed Windows installer, AppImage and .deb with checksums and signatures, signed update feed with no downgrade, SBOM. AC17 | Đà-DevOps | #12–#16, D2, D3 | yes |
+| 18 | Final evaluation | Held-out test run on every reference machine; results, raw timings and reproduction steps recorded in the repo. AC2, AC4, AC7, AC8 and the release check of AC1–AC17 | Diễm-QA | #17 | no |
