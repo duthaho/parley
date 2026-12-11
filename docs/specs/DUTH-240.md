@@ -39,20 +39,28 @@ Parley is a commercial product. The first users are individuals, starting with t
 
 - UC1. **Follow the meeting.** The user starts a session, picks the output language, and reads live captions (original and translation) while the meeting runs in any app.
 - UC2. **Catch up.** The user missed a part and asks for a short summary of the last minutes in their own language.
-- UC3. **Reply.** The user types (or dictates) what they want to say in their own language and gets 2–3 natural replies in the meeting language to read out.
+- UC3. **Reply.** The user types what they want to say in their own language and gets 2–3 natural replies in the meeting language to read out.
 - UC4. **Keep terms right.** The user adds project names, people and jargon to a glossary once, and later sessions spell and translate them correctly.
 - UC5. **Afterwards.** The user gets bilingual notes with decisions and action items and exports them as Markdown.
 - UC6. **Bring your own provider.** The user configures an STT provider and a translation provider with their own API keys, or points to a local server.
 
 ## Acceptance criteria
 
-Reference setup for latency criteria: a mid-range laptop on a 50 Mbps connection, with the reference cloud providers chosen at the plan step.
+Reference setup for every latency criterion (AC2, AC9, AC10, AC11): a wired or Wi-Fi connection of at least 50 Mbps down / 10 Mbps up, the reference cloud providers chosen at the plan step, and one of these machines per OS:
+
+| OS | Reference machine |
+|---|---|
+| macOS 13+ | Apple M1, 8 GB RAM |
+| Windows 11 | 4-core x86-64 CPU from 2020 or later (Intel Core i5-1135G7 or AMD Ryzen 5 5500U class), 8 GB RAM |
+| Ubuntu 22.04/24.04 | same x86-64 class as Windows, 8 GB RAM |
+
+Latency targets must hold on every OS in the table. Measurements are recorded in the repo with the machine, OS version and providers used.
 
 Capture and captions
 - AC1. Given a meeting running in any app on macOS 13+, Windows 10/11 or Ubuntu 22.04+/24.04 (X11 and Wayland), when the user starts a session, then Parley captures both system audio output and the microphone without the meeting app's involvement.
 - AC2. Given a session is running, when a participant finishes a phrase, then the translated caption appears in ≤ 2.0 s at p50 and ≤ 3.5 s at p90 after the end of the phrase, measured on the reference setup.
 - AC3. Given a session is running, when speech is captured, then each caption line shows the original text, the translation into the chosen output language, the source (remote vs. the user's mic) and a timestamp.
-- AC4. Given Vietnamese/English mixed speech (code-switching), when it is captioned, then the source language is detected per segment without the user setting it.
+- AC4. Given Vietnamese/English mixed speech (code-switching), when it is captioned, then the source language is detected per segment without the user setting it, and it is correct in ≥ X% of segments in the code-switching part of the AC7 evaluation set. X is fixed at the plan step with the other thresholds.
 - AC5. Given the caption window is open, when the user switches to another app, then it can stay on top of other windows on macOS, Windows and Linux X11. On Linux Wayland, where staying on top is not possible, it falls back to a normal window and says so.
 - AC6. Given the user changes the output language mid-session, then new captions use the new language without restarting the session.
 
@@ -61,15 +69,15 @@ Quality
 - AC8. Given glossary entries exist, when a glossary term is spoken, then the term is spelled and translated as the glossary defines in ≥ 90% of its occurrences in the evaluation set.
 
 Assist
-- AC9. Given a session is running, when the user asks for a catch-up, then a summary of the last N minutes (default 3) in the user's language appears in ≤ 5 s.
-- AC10. Given a session is running, when the user enters an intent in their own language, then 2–3 reply suggestions in the meeting language appear in ≤ 4 s and can be copied with one action.
+- AC9. Given a session is running, when the user asks for a catch-up, then a summary of the last N minutes (default 3) in the user's language appears in ≤ 5 s, measured from the user's request to the full summary on screen.
+- AC10. Given a session is running, when the user enters an intent in their own language, then 2–3 reply suggestions in the meeting language appear in ≤ 4 s, measured from the user submitting the intent to all suggestions on screen, and each can be copied with one action. Input is typed text; dictation is out of scope for the MVP.
 
 After the meeting
-- AC11. Given a session ended, when the user opens it, then Parley shows bilingual notes: summary, decisions and action items (owner if named), and exports them as Markdown.
+- AC11. Given a session ended, when the user opens it, then Parley shows bilingual notes: summary, decisions and action items (owner if named), and exports them as Markdown. For a 60-minute meeting the notes are ready ≤ 60 s after the session ends.
 
 Providers and configuration
 - AC12. Given the adapter interfaces for STT and translation, when a new provider is added, then no code outside that adapter changes. The MVP ships at least: 2 cloud streaming STT providers, 1 local STT (whisper.cpp or faster-whisper), any OpenAI-compatible chat endpoint for translation (cloud or local such as Ollama), and DeepL.
-- AC13. Given the user enters API keys, then they are stored in the OS keychain (Keychain, Credential Manager, Secret Service), never in plain-text files or logs.
+- AC13. Given the user enters API keys, then they are stored in the OS keychain (Keychain, Credential Manager, Secret Service), never in plain-text files or logs. If no OS keychain is available or it is locked (for example Ubuntu without a running Secret Service such as gnome-keyring), Parley does not store the key, shows an error explaining how to enable or unlock the keychain, and never falls back to a file.
 - AC14. Given a provider fails or times out mid-session, then the session keeps running, the user sees the error, and they can switch provider without losing the transcript so far.
 
 Privacy and consent
@@ -101,6 +109,7 @@ Distribution
 
 None block the spec. These decisions are taken at the plan step:
 - Reference providers and quality thresholds for AC2/AC7 — owner: Đông-SA with Diễm-QA, from the stage-1 benchmark.
+- Security review of data flows (other participants' audio, transcripts sent to providers, API key storage) — owner: Hoàng-Security, as part of the plan step, before implementation starts.
 - Apple Developer and Windows code-signing accounts — owner: duthaho, needed before the first release build (AC17), not before development.
 
 ## Rollout and rollback
