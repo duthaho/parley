@@ -1,0 +1,18 @@
+{
+  "name": "parley-workspace",
+  "private": true,
+  "version": "0.1.0",
+  "engines": { "node": ">=22.12.0" },
+  "workspaces": ["ui"],
+  "scripts": {
+    "app:dev": "cd app && tauri dev",
+    "app:build": "cd app && tauri build --no-bundle",
+    "ui:build": "npm run build --workspace ui",
+    "lint": "eslint ui/src && npm run check --workspace ui"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.10.0",
+    "eslint": "^9.39.0",
+    "eslint-plugin-svelte": "^3.13.0"
+  }
+}

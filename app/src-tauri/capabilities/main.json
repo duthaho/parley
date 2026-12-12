@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Local blank window. No commands or plugins are exposed yet.",
+  "windows": ["main"],
+  "permissions": []
+}
