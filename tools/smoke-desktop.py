@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Linux virtual-display smoke only; never substitutes for native OS QA.
 
-Usage: python3 tools/smoke-desktop.py target/release/parley-desktop
-Requires Xvfb, xwininfo, ImageMagick import, ss. Saves evidence under output/.
+Usage: dbus-run-session -- python3 tools/smoke-desktop.py target/release/parley-desktop
+Requires Xvfb, D-Bus, xwininfo, ImageMagick import, ss. Saves evidence under output/.
 """
 import json
 import os

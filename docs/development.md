@@ -62,3 +62,5 @@ Startup logs on stderr consist only of fixed event names. No general-purpose log
 ## Manual window evidence
 
 Window verification must record OS/architecture, commit, debug/release build, startup logs and a screenshot. Opening a window on macOS/Windows/Ubuntu requires each native machine; cross-compilation or virtual display checks do not establish that evidence. Current results and missing machines are recorded in the PR and `docs/verification/DUTH-245.md`.
+
+For the supplementary headless Linux smoke, run `dbus-run-session -- python3 tools/smoke-desktop.py target/release/parley-desktop` after the release build. The private session bus avoids inheriting an incomplete desktop bus from the agent runtime. The helper starts a unique Xvfb display, requires a mapped window and startup-ready event, captures a screenshot and checks the app process tree for listening TCP/UDP sockets; it then stops the app and display. This is a blank-window smoke, not desktop or compositor QA.
