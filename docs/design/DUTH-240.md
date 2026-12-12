@@ -303,7 +303,8 @@ pub trait SessionStore: Send + Sync {
 ```
 
 - **Persistent:** `history.db`, encrypted.
-- **Ephemeral:** a SQLCipher `:memory:` database keyed with a random per-session key held only in RAM, same history schema (same migrations), one per session. **A plain unencrypted history DB is never created on disk.** Never touches disk, so assist (AC9, AC10) and notes (AC11) work exactly as in persistent mode. It is dropped when the user closes that session's view, starts another session, or quits; until then notes can be read and exported. The UI shows a permanent "History is not saved on this machine" badge with the reason code.
+- **Ephemeral:** a SQLCipher `:memory:` database keyed with a random per-session key held only in RAM, same history schema (same migrations), one per session. **A plain unencrypted history DB is never created on disk.** Parley writes it to no file, so assist (AC9, AC10) and notes (AC11) work exactly as in persistent mode. It is dropped when the user closes that session's view, starts another session, or quits; until then notes can be read and exported. The UI shows a permanent "History is not saved on this machine" badge with the reason code.
+- **Accepted MVP risk:** the OS can still page the ephemeral store's memory (and the session key) out to swap or a hibernation file. Parley does not lock these pages in RAM in the MVP; OS disk encryption (FileVault, BitLocker, LUKS) is the mitigation.
 
 `session_start` returns `history: "persistent" | "ephemeral"` and, when ephemeral, the reason (`KEYCHAIN_UNAVAILABLE`, `KEYCHAIN_LOCKED`, `STORE_KEY_MISSING`, `STORE_KEY_MISMATCH`).
 
