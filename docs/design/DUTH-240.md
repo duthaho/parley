@@ -97,7 +97,7 @@ If S5 shows translation of a full line cannot fit, fallback (decided at S5, not 
 
 ### 3.4 Provider adapters (AC12)
 
-**Rule:** adding a provider changes only `crates/parley-providers/src/<kind>/<adapter-id>/**`, plus new third-party dependency lines in `crates/parley-providers/Cargo.toml` and `Cargo.lock`. Nothing in core, app, UI or store.
+**Rule:** adding a provider changes only `crates/parley-providers/src/<kind>/<adapter-id>/**`, plus new third-party dependency lines in `crates/parley-providers/Cargo.toml` and `Cargo.lock`. Nothing in core, app, UI or store. Adapters reach the network only through `ProviderInit.http` (3.4.1).
 
 How this holds:
 1. **Self-registration.** Each adapter submits a `ProviderDescriptor` with `inventory::submit!`. Core enumerates descriptors at startup; there is no central list.
@@ -125,7 +125,7 @@ inventory::collect!(ProviderDescriptor);
 pub struct ProviderInit {
     pub config: serde_json::Value,        // validated against config_schema by core
     pub secrets: SecretMap,               // resolved from keychain by core, zeroized on drop
-    pub http: HttpClient,                 // shared client: timeouts, proxy, redacted logging
+    pub http: ProviderHttp,               // the only network path, see 3.4.1
 }
 
 pub enum ProviderInstance { Stt(Box<dyn SttProvider>), Translate(Box<dyn Translator>), Llm(Box<dyn ChatModel>) }
@@ -197,14 +197,40 @@ pub trait ChatModel: Send + Sync {
 }
 
 // ---- Errors (one type for all adapters) ----
-pub struct ProviderError { pub kind: ProviderErrorKind, pub retryable: bool, pub message: String /* no secrets, no transcript */ }
+pub struct ProviderError { pub kind: ProviderErrorKind, pub retryable: bool, pub message: String /* redacted again by core, see 3.4.1 */ }
 pub enum ProviderErrorKind { Auth, RateLimited { retry_after_ms: Option<u64> }, Timeout, Network,
                              UnsupportedLanguage, InvalidConfig, QuotaExceeded, Provider }
 ```
 
 Session supervisor (core, AC14): on a retryable error it reopens the stream with backoff 0.5 s → 1 s → 2 s → 4 s (max 4 tries). On a non-retryable error or exhausted retries it emits `provider.status{state:"failed"}`, keeps capture running, marks a gap, and waits. `session_switch_provider` swaps the instance in place; the transcript and session id are unchanged. Translation failures leave the original line visible with `translation_error` set.
 
-**MVP adapter set** (AC12): STT `soniox`, `azure-speech` (cloud, see §6), `whisper-local` (whisper.cpp embedded via `whisper-rs`, models downloaded on demand), `whisper-http`; translate `openai-compatible`, `deepl`; llm `openai-compatible`.
+**MVP adapter set** (AC12): STT `soniox`, `azure-speech` (cloud, see §6), `whisper-local` (whisper.cpp embedded via `whisper-rs`, models downloaded on demand, SHA-256 pinned, see 3.4.1), `whisper-http`; translate `openai-compatible`, `deepl`; llm `openai-compatible`.
+
+#### 3.4.1 Shared network client (security contract)
+
+Adapters reach the network **only** through `ProviderInit.http` (`ProviderHttp`, implemented in `parley-provider-api`). It is the single enforcement point for the threat model's network controls (T1.2, T2.4, T2.5, T5.1, T5.2):
+
+```rust
+pub struct ProviderHttp { /* opaque; built by core per profile */ }
+impl ProviderHttp {
+    pub async fn request(&self, req: HttpRequest) -> Result<HttpResponse, ProviderError>;   // body size-limited
+    pub async fn websocket(&self, req: WsRequest) -> Result<WsConnection, ProviderError>;    // for Soniox, Azure, etc.
+    pub fn secret(&self, field: &str) -> SecretRef;   // placeholder resolved inside the client, so adapters never format secrets into strings
+}
+```
+
+| Rule | Value |
+|---|---|
+| TLS | `rustls` with the platform certificate verifier. No option to accept invalid certificates exists in the API. |
+| Schemes | `https` / `wss` always. `http` / `ws` only when the resolved host is loopback (`127.0.0.0/8`, `::1`). Any other host over plain HTTP needs `allow_insecure_network = true` on that profile, set by the user behind a warning; even then **no secret is attached** — requests that reference a `SecretRef` fail with `PROVIDER_CONFIG_INVALID`. |
+| Redirects | Same-origin only, max 3. A cross-origin redirect is an error (auth headers are never forwarded). |
+| Limits | Connect timeout 10 s, request timeout 60 s (overridable down, not up, by the adapter), response body ≤ 16 MiB, WebSocket message ≤ 1 MiB. |
+| Redaction | Done in the client and again in core before anything reaches logs or the UI: headers `Authorization`, `x-api-key`, `api-key`, `Ocp-Apim-Subscription-Key`, `xi-api-key`; query params `key`, `token`, `api_key`, `access_token`; every secret value of the profile wherever it appears (URL, error body, `ProviderError.message`). Error bodies are truncated to 512 bytes after redaction. |
+| Proxy | System proxy honored; no per-adapter override. |
+
+Bypass is blocked mechanically: `cargo deny` `bans` forbids `parley-providers` from depending directly on `reqwest`, `hyper`, `hyper-util`, `tokio-tungstenite`, `tungstenite`, `ureq`, `isahc`, `surf`, `curl` (only `parley-provider-api` may). The CI path guard of rule 5 keeps adapters from editing that deny list.
+
+**Local model downloads** (`whisper-local`, T6.5): models are fetched through the same client from a fixed HTTPS URL, written to a temp file in the models dir, checked against a SHA-256 pinned in the adapter's source (one constant per model), then atomically renamed. A hash mismatch deletes the temp file and fails with `PROVIDER_CONFIG_INVALID`. The hash is checked again before each load. Users cannot point `whisper-local` at an arbitrary URL; custom models go through `whisper-http`.
 
 ### 3.5 Language detection (AC4)
 
@@ -220,7 +246,7 @@ Commands (all return `Result<T, AppError>`):
 
 | Command | Request | Response |
 |---|---|---|
-| `consent_status` / `consent_ack` | `{ version }` | `{ acked_version }` (AC15) |
+| `consent_status` / `consent_ack` | `{ version }` | `{ acked_version }` (AC15). The consent text names the enabled providers and says that meeting audio, transcripts, context lines and matching glossary terms are sent to them (T1.3). |
 | `session_start` | `{ title?, meeting_langs: [tag], output_lang, stt_profile_id, translate_profile_id, llm_profile_id?, capture: { remote: bool, mic: bool }, channel }` | `{ session_id, history: "persistent" \| "ephemeral", history_reason? }` — fails `CONSENT_REQUIRED` if not acked |
 | `session_stop` | `{ session_id }` | `{ ended_at }`; triggers notes |
 | `session_set_output_lang` | `{ session_id, lang }` | `()` (AC6) |
@@ -228,18 +254,19 @@ Commands (all return `Result<T, AppError>`):
 | `assist_catchup` | `{ session_id, minutes = 3, lang }` | `{ request_id }`, result streamed as `assist.*` (AC9) |
 | `assist_reply` | `{ session_id, intent, intent_lang?, target_lang? }` | `{ suggestions: [string; 2..=3] }` (AC10) |
 | `notes_get` / `notes_regenerate` | `{ session_id }` | `Notes` (3.7) (AC11) |
-| `notes_export_markdown` | `{ session_id, path }` | `{ path }` |
+| `notes_export_markdown` | `{ session_id }` | `{ saved: bool }` — core opens the native save dialog and writes the file; the webview never passes a path. Content is HTML-escaped (T4.5). |
 | `session_list` / `session_get` / `session_delete` | | (AC16) |
 | `glossary_list` / `glossary_upsert` / `glossary_delete` | `GlossaryTerm` | (AC8) |
 | `provider_adapters` | | descriptors (schema, secret fields, labels) |
-| `provider_profile_save` | `{ id?, adapter_id, name, config, secrets? }` | `{ id }` — secrets go to keychain only (AC13) |
+| `provider_profile_save` | `{ id?, adapter_id, name, config, secrets? }` | `{ id }` — secrets go to keychain only (AC13); with no keychain the request can set `session_only: true` (3.8) |
+| `provider_profile_get` / `provider_profile_list` | | profiles with `has_secret` and a masked hint only — never the secret |
 | `provider_profile_test` | `{ id }` | `{ ok, latency_ms }` |
 | `history_status` | | `{ mode: "persistent" \| "ephemeral", reason? }` (3.7.3) |
-| `history_reset` | `{ confirm: "RESET" }` | `{ mode }` — only allowed in `HISTORY_KEY_MISSING` / `HISTORY_KEY_MISMATCH` |
+| `history_reset` | `{ confirm: "RESET" }` | `{ mode }` — only allowed in `STORE_KEY_MISSING` / `STORE_KEY_MISMATCH` |
 
 Channel events (session-scoped): `capture.status`, `caption.partial {segment_tmp_id, source, text}`, `caption.final {segment_id, source, seq, start_ms, end_ms, lang, text}`, `translation.delta {segment_id, lang, delta}`, `translation.final {segment_id, lang, text}`, `translation.error`, `provider.status {kind, state: ok|retrying|failed, error_code}`, `session.gap {source, from_ms, to_ms}`, `assist.delta/assist.done`, `notes.ready`.
 
-`AppError { code, message_key, detail? }` codes: `CONSENT_REQUIRED`, `CAPTURE_PERMISSION_DENIED`, `CAPTURE_DEVICE_UNAVAILABLE`, `CAPTURE_UNSUPPORTED`, `KEYCHAIN_UNAVAILABLE`, `KEYCHAIN_LOCKED`, `PROVIDER_AUTH`, `PROVIDER_RATE_LIMITED`, `PROVIDER_TIMEOUT`, `PROVIDER_NETWORK`, `PROVIDER_QUOTA`, `PROVIDER_UNSUPPORTED_LANGUAGE`, `PROVIDER_CONFIG_INVALID`, `PROVIDER_ERROR`, `LLM_OUTPUT_INVALID`, `SESSION_NOT_FOUND`, `SESSION_ACTIVE`, `STORE_ERROR`, `STORE_MIGRATION_FAILED`, `HISTORY_KEY_MISSING`, `HISTORY_KEY_MISMATCH`. `message_key` maps to vi/en UI strings.
+`AppError { code, message_key, detail? }` codes: `CONSENT_REQUIRED`, `CAPTURE_PERMISSION_DENIED`, `CAPTURE_DEVICE_UNAVAILABLE`, `CAPTURE_UNSUPPORTED`, `KEYCHAIN_UNAVAILABLE`, `KEYCHAIN_LOCKED`, `PROVIDER_AUTH`, `PROVIDER_RATE_LIMITED`, `PROVIDER_TIMEOUT`, `PROVIDER_NETWORK`, `PROVIDER_QUOTA`, `PROVIDER_UNSUPPORTED_LANGUAGE`, `PROVIDER_CONFIG_INVALID`, `PROVIDER_ERROR`, `LLM_OUTPUT_INVALID`, `SESSION_NOT_FOUND`, `SESSION_ACTIVE`, `STORE_ERROR`, `STORE_MIGRATION_FAILED`, `STORE_KEY_MISSING`, `STORE_KEY_MISMATCH`. `message_key` maps to vi/en UI strings.
 
 ### 3.7 Local storage (AC16, D1)
 
@@ -252,9 +279,9 @@ D1 (duthaho, 2026-12-12): meeting content is encrypted at rest with SQLCipher, k
 | **Config store** | `config.db` | `provider_profiles` (non-secret config), `glossary_terms`, `settings` (incl. `consent.acked_version`) | none — holds no meeting content and no secrets | works normally |
 | **History store** | `history.db` | `sessions`, `session_providers`, `segments`, `translations`, `gaps`, `assists`, `notes` | SQLCipher 4, 256-bit raw key | not opened; sessions run on an ephemeral store |
 
-Both files live in the OS app-data dir (`app_data_dir()`): directory `0700`, files `0600` on macOS and Linux, user-only ACL on Windows (T3.1). Both are opened through `rusqlite` with feature `bundled-sqlcipher-vendored-openssl` (one SQLite build; `config.db` is opened without a key). Pragmas on every connection: `journal_mode=WAL`, `foreign_keys=ON`, `secure_delete=ON`.
+Both files live in the OS app-data dir (`app_data_dir()`): directory `0700`, files `0600` on macOS and Linux, user-only ACL on Windows (T3.1). Both are opened through `rusqlite` with feature `bundled-sqlcipher-vendored-openssl` (one SQLite build; `config.db` is opened without a key). On the history store the first statement after open is `PRAGMA key`; then, on every connection: `journal_mode=WAL`, `foreign_keys=ON`, `secure_delete=ON`, `temp_store=MEMORY` (sort/index temp data never hits disk).
 
-The glossary stays in the config store on purpose: it is user-written, needed by every session, and losing it on a machine without a keychain would break AC8 there. It can contain names; this is called out in the consent text and the threat model, not encrypted.
+The glossary stays in the config store on purpose: it is user-written, needed by every session, and losing it on a machine without a keychain would break AC8 there. It can contain names; the consent text says glossary terms are sent to STT and translation providers (T1.3), and the file is protected by permissions, not encryption.
 
 #### 3.7.2 Session store abstraction
 
@@ -276,13 +303,13 @@ pub trait SessionStore: Send + Sync {
 ```
 
 - **Persistent:** `history.db`, encrypted.
-- **Ephemeral:** a SQLite `:memory:` database with the same history schema (same migrations), one per session. Never touches disk, so assist (AC9, AC10) and notes (AC11) work exactly as in persistent mode. It is dropped when the user closes that session's view, starts another session, or quits; until then notes can be read and exported. The UI shows a permanent "History is not saved on this machine" badge with the reason code.
+- **Ephemeral:** a SQLCipher `:memory:` database keyed with a random per-session key held only in RAM, same history schema (same migrations), one per session. **A plain unencrypted history DB is never created on disk.** Never touches disk, so assist (AC9, AC10) and notes (AC11) work exactly as in persistent mode. It is dropped when the user closes that session's view, starts another session, or quits; until then notes can be read and exported. The UI shows a permanent "History is not saved on this machine" badge with the reason code.
 
-`session_start` returns `history: "persistent" | "ephemeral"` and, when ephemeral, the reason (`KEYCHAIN_UNAVAILABLE`, `KEYCHAIN_LOCKED`, `HISTORY_KEY_MISSING`, `HISTORY_KEY_MISMATCH`).
+`session_start` returns `history: "persistent" | "ephemeral"` and, when ephemeral, the reason (`KEYCHAIN_UNAVAILABLE`, `KEYCHAIN_LOCKED`, `STORE_KEY_MISSING`, `STORE_KEY_MISMATCH`).
 
 #### 3.7.3 History key lifecycle
 
-Key: 32 random bytes from the OS CSPRNG, stored in the keychain under service `app.parley.desktop`, account `history-db-key`, applied as a raw key (`PRAGMA key = "x'<64 hex>'"`, no passphrase KDF). The key is held in a `zeroize` buffer and never crosses IPC.
+Key: 32 random bytes from the OS CSPRNG, stored in the keychain under service `app.parley.desktop`, account `db-key`, applied as a raw key (`PRAGMA key = "x'<64 hex>'"`, no passphrase KDF). The key is held in a `zeroize` buffer and never crosses IPC.
 
 The history store is opened lazily at app start and retried at each `session_start` while not open:
 
@@ -290,11 +317,11 @@ The history store is opened lazily at app start and retried at each `session_sta
 |---|---|---|---|
 | unavailable / locked | — | any | Ephemeral, `KEYCHAIN_UNAVAILABLE` / `KEYCHAIN_LOCKED`. `history.db` untouched. |
 | available | no | no | **First run:** generate key → write to keychain → read back and compare → create `history.db` with it. If DB creation fails, delete the key. A DB never exists before its key is safely stored. |
-| available | yes | yes | Open, then `SELECT count(*) FROM sqlite_master`. Success → Persistent. Decrypt failure → `HISTORY_KEY_MISMATCH`, Ephemeral. |
-| available | no | yes | `HISTORY_KEY_MISSING` (new machine, keychain reset, profile restore). Ephemeral. **Never** generate a new key while the old DB exists. |
+| available | yes | yes | Open, then `SELECT count(*) FROM sqlite_master`. Success → Persistent. Decrypt failure → `STORE_KEY_MISMATCH`, Ephemeral. |
+| available | no | yes | `STORE_KEY_MISSING` (new machine, keychain reset, profile restore). Ephemeral. **Never** generate a new key while the old DB exists. |
 | available | yes | no | DB was deleted outside the app: create a new DB with the existing key. |
 
-For `HISTORY_KEY_MISSING` / `HISTORY_KEY_MISMATCH` the UI offers two actions:
+For `STORE_KEY_MISSING` / `STORE_KEY_MISMATCH` the UI offers two actions:
 - **Keep and retry** (default): nothing changes; the user can restore the keychain entry (e.g. from a keychain backup) and reopen.
 - **Reset history:** `history_reset { confirm: "RESET" }` deletes `history.db`, `-wal`, `-shm` and any migration backup, deletes the old key entry if present, then runs the first-run path. Irreversible; the dialog says so and states that exported Markdown files are not affected.
 
@@ -305,7 +332,7 @@ Config store and keychain loss: provider profiles survive (config is in `config.
 - `rusqlite_migration`, forward-only, one migration list per store, version in `PRAGMA user_version`. A `meta` table in each store records `min_reader_version`.
 - **Migrations are additive only:** new tables, new indexes, new columns that are nullable or have a default. No rename, drop or type change in place. A breaking change is done expand/contract over two releases, and the contract step ships only once the release before the expand step can no longer be a rollback target. An additive migration does not raise `min_reader_version`.
 - **Opening a newer DB:** the app opens a store whose `user_version` is higher than its own as long as `min_reader_version <= its own version`; it ignores unknown tables and columns. Only when `min_reader_version` is higher does it stop with `STORE_MIGRATION_FAILED` (data untouched; history goes ephemeral, config falls back to defaults in memory without writing).
-- **Rollback builds (T6.2):** a rollback rebuilds old code under a higher version number. It must carry every migration already shipped — schema never rolls back, only code. CI check on the release job: the migration list of the build being released is a superset (same ids, same SQL hash) of the last published release's list.
+- **Rollback builds (T6.2):** a rollback rebuilds old code under a higher version number. It must carry every migration already shipped — migrations are append-only and never reverted; only code rolls back. CI check on the release job: the migrations directory of the build being released contains every migration of the previous release tag, byte-identical (same ids, same SQL hash).
 - Backup before a migration: file copy in the same directory with the same permissions (the history backup stays encrypted), deleted after success (T3.4).
 
 #### 3.7.5 Schemas v1
@@ -427,13 +454,32 @@ Notes JSON (`schema_version = 1`):
 
 #### 3.7.6 Delete and logs
 
-Per-session delete (AC16): `DELETE FROM sessions WHERE id = ?` (cascade), then `PRAGMA wal_checkpoint(TRUNCATE)`; with `secure_delete=ON` the freed pages are overwritten. Verified by the marker-search test from the threat model (T3.3) on the decrypted DB and on the raw `history.db`/WAL files. Ephemeral sessions need no delete: dropping the connection frees the memory. Logs never contain transcript text, prompts, or secrets — only ids, error codes and timings.
+Per-session delete (AC16): `DELETE FROM sessions WHERE id = ?` (cascade), then `PRAGMA wal_checkpoint(TRUNCATE)`; with `secure_delete=ON` the freed pages are overwritten. Verified by the marker-search test from the threat model (T3.3) on the decrypted DB and on the raw `history.db`/WAL files. Ephemeral sessions need no delete: dropping the connection frees the memory. Logging rules are in 3.11.
 
 ### 3.8 Secrets (AC13)
 
 `keyring` crate (MIT OR Apache-2.0) with only the native backends: macOS Keychain, Windows Credential Manager, Linux Secret Service over D-Bus. The mock and kernel-keyutils backends are not compiled in, so there is no file fallback by construction. On Linux, `parley-secrets` probes `org.freedesktop.secrets` on the session bus: missing → `KEYCHAIN_UNAVAILABLE`, collection locked and unlock refused → `KEYCHAIN_LOCKED`; the profile is saved without the secret and the UI shows how to enable gnome-keyring / KWallet.
 
-Without a keychain the user can still run captions (D1): the settings form offers "use this key for this session only". That key lives only in core memory (`zeroize`), is never written to `config.db`, logs or IPC responses, and is dropped when the session ends (T2.2). Keychain entries used by Parley: `profile:<id>` per provider profile and `history-db-key` (3.7.3). Secrets are read into `zeroize` buffers only when a provider is instantiated or the history store is opened.
+Without a keychain the user can still run captions (D1): the settings form offers "use this key for this session only". That key lives only in core memory (`zeroize`), is never written to `config.db`, logs or IPC responses, and is dropped when the session ends (T2.2). Keychain entries used by Parley: `profile:<id>` per provider profile and `db-key` (3.7.3). Secrets are read into `zeroize` buffers only when a provider is instantiated or the history store is opened.
+
+### 3.9 Tauri shell and IPC security
+
+Part of the skeleton (DUTH-245) from the first commit:
+
+- **Capabilities (Tauri v2), per window, minimal:** `main` and `captions` windows get only Parley's own commands plus `core:event` / `core:window` defaults they need. No `shell` plugin, no `fs` plugin (all file I/O is in core), no `http` plugin, `withGlobalTauri = false`, no remote URLs loaded in any window, `dangerousDisableAssetCspModification` off.
+- **CSP:** `default-src 'self'; script-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-src 'none'; base-uri 'none'`. The webview never talks to a provider directly.
+- **Rendering rule:** every string that originates from STT, an LLM, a provider or a provider error (captions, translations, suggestions, notes, error details) is rendered as plain text. No `{@html}`, no Markdown → HTML, no auto-linking (T4.2). Enforced by a lint rule banning `{@html}` in `ui/`.
+- **Secret invariant:** no command or event returns a secret value. Profile reads return `has_secret` and a masked hint (`sk-…9f2c`) at most (T2.3). Session-only keys (3.8) are write-only from the UI's side.
+- **File writes:** the webview never passes a filesystem path. Export opens the native save dialog from core (`tauri-plugin-dialog` used from Rust only) and writes where the user chose (T4.5).
+- **No listening port** in release builds (T5.4); the dev server exists only in `tauri dev`.
+
+### 3.10 Updater
+
+`tauri-plugin-updater` with a minisign/ed25519 signed feed over HTTPS (T6.1). The public key is compiled into the app; the private key and its passphrase exist only as CI secrets of the release job, which runs only on protected tags. The app never installs a version lower than or equal to the running one (T6.2); rollback ships the old code under a higher version and carries every migration already shipped (3.7.4). Feed hosting is decision D2.
+
+### 3.11 Logs and telemetry
+
+Logs hold metadata only: event name, ids, provider adapter id, error code, timings. Never audio, transcript text, prompts, LLM responses or secrets (T6.6). Files are rotated (5 × 5 MiB), live under the same `0700` directory, file mode `0600`. Content-level debug logging is an explicit per-session opt-in with a warning; it switches off when the session ends and its file is deleted with the session. No crash reporter and no telemetry in the MVP (T1.1).
 
 ## 4. System audio capture per OS (AC1)
 
@@ -543,6 +589,8 @@ S5 depends on a pilot slice of Diễm-QA's eval set (≥ 30 min with code-switch
 ## 8. Split into sub-issues
 
 The delivery split is owned by the spec: `docs/specs/DUTH-240.md` › `## Plan` › `Sub-issues` (18 issues, DUTH-245 to DUTH-262). This document is the technical reference those issues link to; it does not keep its own list.
+
+Go through `security_review` (Hoàng-Security's list): DUTH-245 (Tauri config/CSP/capabilities, `ProviderHttp`, `parley-secrets`, `parley-store` + SQLCipher), DUTH-246 (CI, signing secrets, `cargo deny`), DUTH-254 (audio pipeline, store, caption rendering), DUTH-255 (settings + keychain), every adapter PR in stage 3, assist, notes/consent/delete, and DUTH-261 (release/updater).
 
 ## 9. Risks and open questions
 
