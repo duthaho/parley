@@ -177,12 +177,13 @@ Accepted residual risk: a participant can still steer the wording of suggestions
 - **BYOK** for the MVP, confirmed by duthaho on 2026-12-11.
 - **Rollback** (threat T6.2): updates never install a lower version. Rollback means rebuilding the previous code under a higher version number, then signing and publishing it. The Rollout section above is updated to match.
 - **Windows 10** latency is measured, as above.
+- **D1: SQLCipher.** Transcripts and notes are encrypted at rest with SQLCipher, key in the OS keychain. With no keychain, captions still work but session history is not stored. Decided by duthaho on 2026-12-12.
+- **Plan approved** by duthaho on DUTH-240 on 2026-12-12.
 
 ### Decisions still needed from duthaho
 
 | # | Decision | Recommendation | Needed before |
 |---|---|---|---|
-| D1 | Encrypt transcripts at rest with SQLCipher (key in the keychain), or rely on OS disk encryption and document it | SQLCipher: the data is other people's speech. Consequence: with no keychain, Parley cannot store transcripts either (captions still work, history is off) | #10 (stage 2) |
 | D2 | Update feed hosting while the repo is private | A public releases-only repo | #17 (stage 4) |
 | D3 | Apple Developer and Windows code-signing accounts | — | #17 (stage 4) |
 | D4 | Resources: reference machines (or people on the team with them) for macOS, Windows 10/11 and Ubuntu; provider API keys for the benchmark (Soniox, Azure AI Speech, DeepL, one LLM endpoint); 12+ speakers from the team with signed consent for the evaluation recordings | — | Stage 1 (#3–#8) |
@@ -211,7 +212,7 @@ One issue, one PR. Every issue links back to this spec and the design. "Sec" mea
 
 | # | Issue | Goal and acceptance | Handler | Depends on | Sec |
 |---|---|---|---|---|---|
-| 10 | Live bilingual captions end to end | Capture → VAD → one cloud STT → `openai-compatible` translation → caption window on all 3 OS; SQLite store with user-only permissions and the D1 decision; no raw audio on disk (automated test); plain-text rendering; output language switch. AC1, AC2, AC3, AC5, AC6, AC16 (storage) | Quốc-BE | #1, #3–#7, #9, D1 | yes |
+| 10 | Live bilingual captions end to end | Capture → VAD → one cloud STT → `openai-compatible` translation → caption window on all 3 OS; SQLCipher store (key in the keychain, history off without a keychain) with user-only permissions; no raw audio on disk (automated test); plain-text rendering; output language switch. AC1, AC2, AC3, AC5, AC6, AC16 (storage) | Quốc-BE | #1, #3–#7, #9 | yes |
 | 11 | Provider settings and keychain | Generated settings UI, profiles, keychain with the no-keychain path, test connection, mid-session switch and failure handling; TLS, loopback/LAN `http://` policy, redirect and redaction rules; CI path guard for adapters. AC12 (mechanism), AC13, AC14 | Quốc-BE | #1, #2 | yes |
 
 **Stage 3 — `backlog`, in parallel.**
