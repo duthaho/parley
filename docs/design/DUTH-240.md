@@ -6,7 +6,7 @@ Spec: `docs/specs/DUTH-240.md` (approved, PR #1). This document answers the plan
 
 Goals
 - Pick the shell and process architecture that can meet AC1–AC17 on macOS, Windows and Ubuntu.
-- Fix the contracts the Build Team codes against: provider adapter traits (AC12), core ↔ UI IPC, error codes, SQLite schema (AC16).
+- Fix the contracts the Build Team codes against: provider adapter traits (AC12), core ↔ UI IPC, error codes, local store schemas and key lifecycle (AC13, AC16, D1).
 - Name what must be proven by spikes before UI work starts.
 
 Non-goals
@@ -42,7 +42,7 @@ parley/
     parley-core/            session, pipeline, segmenter, assist, notes, event bus
     parley-provider-api/    traits, descriptor, errors — the ONLY crate adapters depend on
     parley-providers/       all adapters, one directory each (see 3.4)
-    parley-store/           SQLite, migrations, export
+    parley-store/           config store (SQLite) + history store (SQLCipher / in-memory), migrations, export
     parley-secrets/         keyring wrapper (AC13)
   tools/bench/              CLI: replay WAV in real time through adapters (S5, AC2/AC7)
 ```
@@ -64,7 +64,7 @@ flowchart LR
   SEG -->|partial| UI[Caption window]
   SEG -->|final| TR[Translator<br/>+context +glossary]
   TR -->|delta/final| UI
-  SEG --> DB[(SQLite)]
+  SEG --> DB[(Session store<br/>SQLCipher or in-memory)]
   TR --> DB
   DB --> AS[Assist: catch-up, reply]
   DB --> NOTES[Notes after session]
@@ -78,7 +78,7 @@ flowchart LR
 - **Segmenter** turns `SttEvent`s into caption segments: shows partials immediately (original text), commits a segment on `Final`, assigns `seq`, attaches language (provider LID or fallback, 3.5).
 - **Translation** runs per committed segment, streaming tokens to the UI. Context = the previous 6 committed segments of the session (both sources) + glossary entries whose term or alias appears in the segment. If segment language == output language, no call is made and the line shows the original only, marked `same_language`.
 - **Output language change** (AC6): the session holds the target language in a `watch` channel; segments committed after the change use the new value. No restart.
-- **Assist** (catch-up, reply) and **notes** use a third adapter kind, `llm` (chat completion), reading committed segments from SQLite. They run on the same runtime but on a separate bounded task pool so they never block captions.
+- **Assist** (catch-up, reply) and **notes** use a third adapter kind, `llm` (chat completion), reading committed segments through the `SessionStore` trait (3.7.2), so they work the same whether history is persisted or ephemeral. They run on the same runtime but on a separate bounded task pool so they never block captions.
 - **Notes** (AC11) start when the session ends. A 60-minute meeting is ~9–12k words (~15–20k tokens): a single call when the model's context allows, otherwise map-reduce over 15-minute chunks run in parallel. Output is JSON validated against the schema in 3.7; one retry on invalid JSON, then `LLM_OUTPUT_INVALID`.
 
 ### 3.3 Latency budget (AC2: ≤ 2.0 s p50 / ≤ 3.5 s p90 from end of phrase)
@@ -104,7 +104,7 @@ How this holds:
 2. **Module discovery.** `parley-providers/build.rs` scans `src/{stt,translate,llm}/*/mod.rs` and generates the `mod` declarations, so no hand-edited `mod` list.
 3. **Settings UI is generated** from each descriptor's JSON Schema (`config_schema`) and `secret_fields`, with localized labels carried inside the descriptor (vi/en). The UI has no per-provider code.
 4. **Generic adapters** make many providers config-only: `openai-compatible` (translate + llm: OpenAI, Groq, OpenRouter, Ollama, vLLM, LM Studio…) and `whisper-http` (STT: whisper.cpp server `/inference`, faster-whisper-server `/v1/audio/transcriptions`).
-5. **CI guard:** a check that a PR labeled `provider` touches only the allowed paths. This is the automated test for AC12.
+5. **CI guard:** a check that a PR labeled `provider` touches only `crates/parley-providers/src/<kind>/<id>/**`, `crates/parley-providers/Cargo.toml` and `Cargo.lock`. Changes to the two manifest files are limited to dependency lines (the check diffs `[dependencies]` only). This is the automated test for AC12.
 
 Contract (`parley-provider-api`):
 
@@ -221,7 +221,7 @@ Commands (all return `Result<T, AppError>`):
 | Command | Request | Response |
 |---|---|---|
 | `consent_status` / `consent_ack` | `{ version }` | `{ acked_version }` (AC15) |
-| `session_start` | `{ title?, meeting_langs: [tag], output_lang, stt_profile_id, translate_profile_id, llm_profile_id?, capture: { remote: bool, mic: bool }, channel }` | `{ session_id }` — fails `CONSENT_REQUIRED` if not acked |
+| `session_start` | `{ title?, meeting_langs: [tag], output_lang, stt_profile_id, translate_profile_id, llm_profile_id?, capture: { remote: bool, mic: bool }, channel }` | `{ session_id, history: "persistent" \| "ephemeral", history_reason? }` — fails `CONSENT_REQUIRED` if not acked |
 | `session_stop` | `{ session_id }` | `{ ended_at }`; triggers notes |
 | `session_set_output_lang` | `{ session_id, lang }` | `()` (AC6) |
 | `session_switch_provider` | `{ session_id, kind, profile_id }` | `()` (AC14) |
@@ -234,18 +234,115 @@ Commands (all return `Result<T, AppError>`):
 | `provider_adapters` | | descriptors (schema, secret fields, labels) |
 | `provider_profile_save` | `{ id?, adapter_id, name, config, secrets? }` | `{ id }` — secrets go to keychain only (AC13) |
 | `provider_profile_test` | `{ id }` | `{ ok, latency_ms }` |
+| `history_status` | | `{ mode: "persistent" \| "ephemeral", reason? }` (3.7.3) |
+| `history_reset` | `{ confirm: "RESET" }` | `{ mode }` — only allowed in `HISTORY_KEY_MISSING` / `HISTORY_KEY_MISMATCH` |
 
 Channel events (session-scoped): `capture.status`, `caption.partial {segment_tmp_id, source, text}`, `caption.final {segment_id, source, seq, start_ms, end_ms, lang, text}`, `translation.delta {segment_id, lang, delta}`, `translation.final {segment_id, lang, text}`, `translation.error`, `provider.status {kind, state: ok|retrying|failed, error_code}`, `session.gap {source, from_ms, to_ms}`, `assist.delta/assist.done`, `notes.ready`.
 
-`AppError { code, message_key, detail? }` codes: `CONSENT_REQUIRED`, `CAPTURE_PERMISSION_DENIED`, `CAPTURE_DEVICE_UNAVAILABLE`, `CAPTURE_UNSUPPORTED`, `KEYCHAIN_UNAVAILABLE`, `KEYCHAIN_LOCKED`, `PROVIDER_AUTH`, `PROVIDER_RATE_LIMITED`, `PROVIDER_TIMEOUT`, `PROVIDER_NETWORK`, `PROVIDER_QUOTA`, `PROVIDER_UNSUPPORTED_LANGUAGE`, `PROVIDER_CONFIG_INVALID`, `PROVIDER_ERROR`, `LLM_OUTPUT_INVALID`, `SESSION_NOT_FOUND`, `SESSION_ACTIVE`, `STORE_ERROR`, `STORE_MIGRATION_FAILED`. `message_key` maps to vi/en UI strings.
+`AppError { code, message_key, detail? }` codes: `CONSENT_REQUIRED`, `CAPTURE_PERMISSION_DENIED`, `CAPTURE_DEVICE_UNAVAILABLE`, `CAPTURE_UNSUPPORTED`, `KEYCHAIN_UNAVAILABLE`, `KEYCHAIN_LOCKED`, `PROVIDER_AUTH`, `PROVIDER_RATE_LIMITED`, `PROVIDER_TIMEOUT`, `PROVIDER_NETWORK`, `PROVIDER_QUOTA`, `PROVIDER_UNSUPPORTED_LANGUAGE`, `PROVIDER_CONFIG_INVALID`, `PROVIDER_ERROR`, `LLM_OUTPUT_INVALID`, `SESSION_NOT_FOUND`, `SESSION_ACTIVE`, `STORE_ERROR`, `STORE_MIGRATION_FAILED`, `HISTORY_KEY_MISSING`, `HISTORY_KEY_MISMATCH`. `message_key` maps to vi/en UI strings.
 
-### 3.7 Local storage (AC16)
+### 3.7 Local storage (AC16, D1)
 
-SQLite via `rusqlite` (bundled SQLite), in the OS app-data dir (`app_data_dir()`), WAL mode, `PRAGMA foreign_keys=ON`, `PRAGMA secure_delete=ON` so deleted rows are overwritten. Migrations: `rusqlite_migration`, forward-only, version in `PRAGMA user_version`; on startup the app refuses to open a DB with a higher version than it knows (`STORE_MIGRATION_FAILED`, data untouched) — this is what makes updater rollback safe. A backup copy is taken before each migration and removed after success.
+D1 (duthaho, 2026-12-12): meeting content is encrypted at rest with SQLCipher, key in the OS keychain; without a keychain captions still work but history is not stored. To keep that promise without losing settings or assist, storage is split by what it holds.
 
-Schema v1:
+#### 3.7.1 Two stores
+
+| Store | File | Holds | Encryption | Without keychain |
+|---|---|---|---|---|
+| **Config store** | `config.db` | `provider_profiles` (non-secret config), `glossary_terms`, `settings` (incl. `consent.acked_version`) | none — holds no meeting content and no secrets | works normally |
+| **History store** | `history.db` | `sessions`, `session_providers`, `segments`, `translations`, `gaps`, `assists`, `notes` | SQLCipher 4, 256-bit raw key | not opened; sessions run on an ephemeral store |
+
+Both files live in the OS app-data dir (`app_data_dir()`): directory `0700`, files `0600` on macOS and Linux, user-only ACL on Windows (T3.1). Both are opened through `rusqlite` with feature `bundled-sqlcipher-vendored-openssl` (one SQLite build; `config.db` is opened without a key). Pragmas on every connection: `journal_mode=WAL`, `foreign_keys=ON`, `secure_delete=ON`.
+
+The glossary stays in the config store on purpose: it is user-written, needed by every session, and losing it on a machine without a keychain would break AC8 there. It can contain names; this is called out in the consent text and the threat model, not encrypted.
+
+#### 3.7.2 Session store abstraction
+
+Everything that reads or writes meeting content — segmenter, translation, assist, notes, export — goes through one trait, so the pipeline does not know which mode it runs in:
+
+```rust
+pub trait SessionStore: Send + Sync {
+    fn mode(&self) -> HistoryMode;                       // Persistent | Ephemeral
+    fn begin_session(&self, s: NewSession) -> Result<SessionId, StoreError>;
+    fn append_segment(&self, seg: Segment) -> Result<(), StoreError>;
+    fn upsert_translation(&self, t: Translation) -> Result<(), StoreError>;
+    fn segments_since(&self, id: SessionId, from_ms: u64) -> Result<Vec<SegmentWithTranslations>, StoreError>; // catch-up
+    fn segments_all(&self, id: SessionId) -> Result<Vec<SegmentWithTranslations>, StoreError>;               // notes
+    fn record_assist(&self, a: Assist) -> Result<(), StoreError>;
+    fn put_notes(&self, n: Notes) -> Result<(), StoreError>;
+    fn end_session(&self, id: SessionId, status: SessionStatus) -> Result<(), StoreError>;
+    fn delete_session(&self, id: SessionId) -> Result<(), StoreError>;
+}
+```
+
+- **Persistent:** `history.db`, encrypted.
+- **Ephemeral:** a SQLite `:memory:` database with the same history schema (same migrations), one per session. Never touches disk, so assist (AC9, AC10) and notes (AC11) work exactly as in persistent mode. It is dropped when the user closes that session's view, starts another session, or quits; until then notes can be read and exported. The UI shows a permanent "History is not saved on this machine" badge with the reason code.
+
+`session_start` returns `history: "persistent" | "ephemeral"` and, when ephemeral, the reason (`KEYCHAIN_UNAVAILABLE`, `KEYCHAIN_LOCKED`, `HISTORY_KEY_MISSING`, `HISTORY_KEY_MISMATCH`).
+
+#### 3.7.3 History key lifecycle
+
+Key: 32 random bytes from the OS CSPRNG, stored in the keychain under service `app.parley.desktop`, account `history-db-key`, applied as a raw key (`PRAGMA key = "x'<64 hex>'"`, no passphrase KDF). The key is held in a `zeroize` buffer and never crosses IPC.
+
+The history store is opened lazily at app start and retried at each `session_start` while not open:
+
+| Keychain | Key in keychain | `history.db` exists | Result |
+|---|---|---|---|
+| unavailable / locked | — | any | Ephemeral, `KEYCHAIN_UNAVAILABLE` / `KEYCHAIN_LOCKED`. `history.db` untouched. |
+| available | no | no | **First run:** generate key → write to keychain → read back and compare → create `history.db` with it. If DB creation fails, delete the key. A DB never exists before its key is safely stored. |
+| available | yes | yes | Open, then `SELECT count(*) FROM sqlite_master`. Success → Persistent. Decrypt failure → `HISTORY_KEY_MISMATCH`, Ephemeral. |
+| available | no | yes | `HISTORY_KEY_MISSING` (new machine, keychain reset, profile restore). Ephemeral. **Never** generate a new key while the old DB exists. |
+| available | yes | no | DB was deleted outside the app: create a new DB with the existing key. |
+
+For `HISTORY_KEY_MISSING` / `HISTORY_KEY_MISMATCH` the UI offers two actions:
+- **Keep and retry** (default): nothing changes; the user can restore the keychain entry (e.g. from a keychain backup) and reopen.
+- **Reset history:** `history_reset { confirm: "RESET" }` deletes `history.db`, `-wal`, `-shm` and any migration backup, deletes the old key entry if present, then runs the first-run path. Irreversible; the dialog says so and states that exported Markdown files are not affected.
+
+Config store and keychain loss: provider profiles survive (config is in `config.db`), only their secrets are gone; the profile shows "key missing" and asks for it again.
+
+#### 3.7.4 Migrations and rollback
+
+- `rusqlite_migration`, forward-only, one migration list per store, version in `PRAGMA user_version`. A `meta` table in each store records `min_reader_version`.
+- **Migrations are additive only:** new tables, new indexes, new columns that are nullable or have a default. No rename, drop or type change in place. A breaking change is done expand/contract over two releases, and the contract step ships only once the release before the expand step can no longer be a rollback target. An additive migration does not raise `min_reader_version`.
+- **Opening a newer DB:** the app opens a store whose `user_version` is higher than its own as long as `min_reader_version <= its own version`; it ignores unknown tables and columns. Only when `min_reader_version` is higher does it stop with `STORE_MIGRATION_FAILED` (data untouched; history goes ephemeral, config falls back to defaults in memory without writing).
+- **Rollback builds (T6.2):** a rollback rebuilds old code under a higher version number. It must carry every migration already shipped — schema never rolls back, only code. CI check on the release job: the migration list of the build being released is a superset (same ids, same SQL hash) of the last published release's list.
+- Backup before a migration: file copy in the same directory with the same permissions (the history backup stays encrypted), deleted after success (T3.4).
+
+#### 3.7.5 Schemas v1
+
+Config store (`config.db`, plain):
 
 ```sql
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);   -- min_reader_version
+CREATE TABLE glossary_terms (                 -- global, not per session (MVP)
+  id              TEXT PRIMARY KEY,
+  term            TEXT NOT NULL,
+  term_lang       TEXT NOT NULL,
+  aliases         TEXT NOT NULL DEFAULT '[]', -- JSON array: spoken variants / misspellings
+  translations    TEXT NOT NULL DEFAULT '{}', -- JSON { "<lang>": "<text>" }; empty = keep as is
+  note            TEXT,
+  updated_at      INTEGER NOT NULL,
+  UNIQUE (term, term_lang)
+);
+
+CREATE TABLE provider_profiles (
+  id              TEXT PRIMARY KEY,
+  adapter_id      TEXT NOT NULL,
+  kind            TEXT NOT NULL,
+  name            TEXT NOT NULL,
+  config          TEXT NOT NULL,              -- JSON, non-secret only
+  has_secret      INTEGER NOT NULL DEFAULT 0, -- secret lives in keychain, service "app.parley.desktop", account "profile:<id>"
+  updated_at      INTEGER NOT NULL
+);
+
+CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- JSON values, incl. consent.acked_version
+```
+
+History store (`history.db`, SQLCipher; same schema for the ephemeral in-memory store):
+
+```sql
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);   -- min_reader_version
+
 CREATE TABLE sessions (
   id              TEXT PRIMARY KEY,           -- UUIDv7
   title           TEXT,
@@ -261,7 +358,7 @@ CREATE TABLE session_providers (              -- history, supports mid-session s
   session_id      TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
   kind            TEXT NOT NULL CHECK (kind IN ('stt','translate','llm')),
   adapter_id      TEXT NOT NULL,
-  profile_id      TEXT,
+  profile_id      TEXT,                       -- refers to config.db; no FK across files
   from_ms         INTEGER NOT NULL,
   PRIMARY KEY (session_id, kind, from_ms)
 );
@@ -315,29 +412,6 @@ CREATE TABLE notes (
   adapter_id      TEXT NOT NULL,
   created_at      INTEGER NOT NULL
 );
-
-CREATE TABLE glossary_terms (                 -- global, not per session (MVP)
-  id              TEXT PRIMARY KEY,
-  term            TEXT NOT NULL,
-  term_lang       TEXT NOT NULL,
-  aliases         TEXT NOT NULL DEFAULT '[]', -- JSON array: spoken variants / misspellings
-  translations    TEXT NOT NULL DEFAULT '{}', -- JSON { "<lang>": "<text>" }; empty = keep as is
-  note            TEXT,
-  updated_at      INTEGER NOT NULL,
-  UNIQUE (term, term_lang)
-);
-
-CREATE TABLE provider_profiles (
-  id              TEXT PRIMARY KEY,
-  adapter_id      TEXT NOT NULL,
-  kind            TEXT NOT NULL,
-  name            TEXT NOT NULL,
-  config          TEXT NOT NULL,              -- JSON, non-secret only
-  has_secret      INTEGER NOT NULL DEFAULT 0, -- secret lives in keychain under service "app.parley.desktop", account = id
-  updated_at      INTEGER NOT NULL
-);
-
-CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- JSON values, incl. consent.acked_version
 ```
 
 Notes JSON (`schema_version = 1`):
@@ -351,11 +425,15 @@ Notes JSON (`schema_version = 1`):
 }
 ```
 
-Per-session delete (AC16): `DELETE FROM sessions WHERE id = ?` (cascade), then `PRAGMA wal_checkpoint(TRUNCATE)`. Whether the DB is also encrypted at rest (SQLCipher with key in keychain) is Hoàng-Security's call in the threat model; the schema does not change either way. Logs never contain transcript text, prompts, or secrets — only ids, error codes and timings.
+#### 3.7.6 Delete and logs
+
+Per-session delete (AC16): `DELETE FROM sessions WHERE id = ?` (cascade), then `PRAGMA wal_checkpoint(TRUNCATE)`; with `secure_delete=ON` the freed pages are overwritten. Verified by the marker-search test from the threat model (T3.3) on the decrypted DB and on the raw `history.db`/WAL files. Ephemeral sessions need no delete: dropping the connection frees the memory. Logs never contain transcript text, prompts, or secrets — only ids, error codes and timings.
 
 ### 3.8 Secrets (AC13)
 
-`keyring` crate (MIT OR Apache-2.0) with only the native backends: macOS Keychain, Windows Credential Manager, Linux Secret Service over D-Bus. The mock and kernel-keyutils backends are not compiled in, so there is no file or in-memory fallback by construction. On Linux, `parley-secrets` probes `org.freedesktop.secrets` on the session bus: missing → `KEYCHAIN_UNAVAILABLE`, collection locked and unlock refused → `KEYCHAIN_LOCKED`; the profile is saved without the secret and the UI shows how to enable gnome-keyring / KWallet. Secrets are read into `zeroize` buffers only when a provider is instantiated.
+`keyring` crate (MIT OR Apache-2.0) with only the native backends: macOS Keychain, Windows Credential Manager, Linux Secret Service over D-Bus. The mock and kernel-keyutils backends are not compiled in, so there is no file fallback by construction. On Linux, `parley-secrets` probes `org.freedesktop.secrets` on the session bus: missing → `KEYCHAIN_UNAVAILABLE`, collection locked and unlock refused → `KEYCHAIN_LOCKED`; the profile is saved without the secret and the UI shows how to enable gnome-keyring / KWallet.
+
+Without a keychain the user can still run captions (D1): the settings form offers "use this key for this session only". That key lives only in core memory (`zeroize`), is never written to `config.db`, logs or IPC responses, and is dropped when the session ends (T2.2). Keychain entries used by Parley: `profile:<id>` per provider profile and `history-db-key` (3.7.3). Secrets are read into `zeroize` buffers only when a provider is instantiated or the history store is opened.
 
 ## 4. System audio capture per OS (AC1)
 
@@ -388,7 +466,7 @@ Common rules:
 - Separate Tauri window `captions`: frameless, resizable, `always_on_top`, visible on all workspaces.
 - macOS: window level floating + collection behavior `canJoinAllSpaces | fullScreenAuxiliary` so it stays over a full-screen Zoom/Meet; set via `objc2` on the `NSWindow` (Tauri exposes the raw handle).
 - Windows: `HWND_TOPMOST` via Tauri `set_always_on_top`.
-- **Screen-share leak:** the caption and assist windows are excluded from screen capture by default (`set_content_protected(true)` → `NSWindow.sharingType = .none` on macOS, `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` on Windows 10 2004+). On Linux there is no equivalent; the UI warns before the user shares their screen. Not an AC, but showing the user's private translation to the whole meeting is a privacy defect; flagged for the threat model.
+- **Screen-share leak:** the caption and assist windows are excluded from screen capture by default (`set_content_protected(true)` → `NSWindow.sharingType = .none` on macOS, `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` on Windows 10 2004+). On Linux there is no equivalent and Parley cannot tell when a meeting app starts sharing, so the caption window shows a fixed label on Linux: "This window may be visible when you share your screen". Not an AC, but showing the user's private translation to the whole meeting is a privacy defect; flagged for the threat model.
 - **Linux X11:** `_NET_WM_STATE_ABOVE` via GTK — works on GNOME/KDE.
 - **Linux Wayland:** no portable protocol lets a client keep itself on top (GNOME Mutter ignores it; `wlr-layer-shell` is not implemented by Mutter). Approach in order:
   1. If XWayland is available (default on Ubuntu 22.04/24.04), start the app with `GDK_BACKEND=x11`; Mutter honors "above" for X11 windows. Text rendering is slightly blurrier on fractional scaling — acceptable for captions; S4 verifies.
@@ -417,7 +495,9 @@ Checked on 2026-12-11 against crates.io metadata, GitHub repo license and Huggin
 | PhoWhisper (VinAI) | optional Vietnamese local model | BSD-3-Clause | ✅ attribution required in About/NOTICE |
 | faster-whisper / CTranslate2 | only via user-run server (`whisper-http`) | MIT | ✅ not shipped |
 | lingua 1.8 | fallback language ID | Apache-2.0 | ✅ |
-| rusqlite 0.44 (bundled SQLite) | storage | MIT / public domain | ✅ |
+| rusqlite 0.44, feature `bundled-sqlcipher-vendored-openssl` | storage | MIT | ✅ |
+| SQLCipher 4 (compiled in via rusqlite) | history encryption (D1) | BSD-3-Clause | ✅ attribution in NOTICE |
+| OpenSSL 3 via `openssl-src` (vendored, static) | SQLCipher crypto backend | Apache-2.0 (crate MIT/Apache-2.0) | ✅ |
 | rusqlite_migration 2.9 | migrations | Apache-2.0 | ✅ |
 | keyring 4.x | secrets | MIT OR Apache-2.0 | ✅ |
 | inventory 0.3 | adapter registration | MIT OR Apache-2.0 | ✅ |
@@ -460,44 +540,23 @@ Each spike is throwaway code in `spikes/<id>/`, output = a short report in `docs
 
 S5 depends on a pilot slice of Diễm-QA's eval set (≥ 30 min with code-switching); it can start on a public pilot set and be rerun when the full set lands.
 
-## 8. Proposed split into sub-issues
+## 8. Split into sub-issues
 
-Sliced by user-visible behavior; Phương-CTO routes.
-
-Stage 1 (`todo`, parallel)
-1. Repo skeleton: Tauri v2 workspace per 3.1, `parley-provider-api` traits exactly as 3.4, CI build on macOS/Windows/Ubuntu, `cargo deny` + npm license gate. — foundation for every later PR.
-2. Spikes S1 + S2 + S3 (one per OS — three issues, can go to different runners/machines).
-3. Spike S4 caption window.
-4. Spike S5 + S7 benchmark harness and provider/model selection (with Diễm-QA's pilot set).
-5. Spike S6 echo.
-
-Stage 2 (`backlog`)
-6. Live bilingual captions end to end on all 3 OS: capture → VAD → one cloud STT → `openai-compatible` translation → caption window, SQLite store, output language switch. (AC1, AC2, AC3, AC5, AC6, AC16 storage part)
-7. Provider settings and keychain: generated settings UI, profiles, keychain incl. no-keychain path, test connection, mid-session switch and failure handling. (AC12 mechanism + CI path guard, AC13, AC14)
-
-Stage 3 (`backlog`, parallel)
-8. Remaining adapters: second cloud STT, `whisper-local`, `whisper-http`, DeepL. (AC12)
-9. Glossary + code-switching language ID. (AC4, AC8)
-10. Catch-up and reply assist. (AC9, AC10)
-11. Notes + Markdown export + session history/delete + first-run consent. (AC11, AC15, AC16)
-
-Stage 4 (`backlog`)
-12. Release: signing/notarization, installers, signed update feed, vi/en UI localization. (AC17) — needs duthaho's certificates and feed hosting decision.
-13. Final evaluation run and recorded benchmarks on all reference machines. (AC2, AC7, AC8)
-
-Security review (Hoàng-Security decides the final list): 7, 10, 11, 12 and adapter PRs in 8 handle keys, outbound transcript data, LLM prompts, local data or the update channel.
+The delivery split is owned by the spec: `docs/specs/DUTH-240.md` › `## Plan` › `Sub-issues` (18 issues, DUTH-245 to DUTH-262). This document is the technical reference those issues link to; it does not keep its own list.
 
 ## 9. Risks and open questions
 
 | # | Item | Owner | Blocks |
 |---|---|---|---|
-| Q1 | Update feed hosting: the repo is private, so GitHub Releases of this repo cannot serve the updater anonymously. Options: a public releases-only repo (free) or an object bucket (e.g. Cloudflare R2/S3, paid). Recommend a public releases-only repo for the MVP. | duthaho | Stage 4 only |
-| Q2 | Apple Developer + Windows code-signing certificates (already in spec). | duthaho | Stage 4 only |
-| Q3 | Encrypt the local DB at rest (SQLCipher, key in keychain) or rely on OS disk encryption. | Hoàng-Security | No — schema unaffected |
-| Q4 | Final reference STT pair and translation model; AC4 X, AC7 thresholds. | Đông-SA + Diễm-QA, from S5 | Stage 2 benchmarks, not stage 1 |
-| Q5 | Do we measure latency on Windows 10 as well as 11 (Trung-PM's nit)? Design proposal: capture must work on Win10 (S2), latency is measured on Win11 only plus one smoke run on Win10. | Diễm-QA | No |
+| Q1 | Update feed hosting while the repo is private — tracked as **D2** in the spec plan. Recommendation unchanged: a public releases-only repo. | duthaho | Stage 4 (DUTH-261) |
+| Q2 | Apple Developer + Windows code-signing accounts — tracked as **D3**. | duthaho | Stage 4 (DUTH-261) |
+| Q3 | ~~Encrypt the local DB at rest?~~ **Resolved — D1 (2026-12-12): SQLCipher**, key in the keychain. Designed in 3.7. | — | — |
+| Q4 | Final reference STT pair and translation model. Thresholds are proposed in the spec plan (AC4 ≥ 95%, AC7 WER/translation) and locked at the end of S5 on the dev split. | Quốc-BE + Diễm-QA, DUTH-251 | Stage 2 |
+| Q5 | ~~Latency on Windows 10?~~ **Resolved in the plan: yes**, latency is measured on Windows 10 22H2 with the same targets as Windows 11. | — | — |
 | R1 | macOS 13–14.1 needs Screen Recording permission, which scares users and needs an app restart. Accept for MVP; most M1 users are on 14.2+. | — | — |
 | R2 | WebKitGTK performance for fast-updating captions on Ubuntu. Covered by S4; fallback is throttling updates to 5/s. | — | — |
 | R3 | `ort` 2.0 is still a release candidate. Pin the exact version; Silero VAD can also run through a pure-Rust ONNX runtime (`tract`) if needed. | — | — |
+| R4 | OpenSSL is vendored and statically linked for SQLCipher, so an OpenSSL advisory needs a Parley release. `cargo audit` in CI (DUTH-246) flags it; SQLCipher only uses its crypto primitives, not TLS. | — | — |
+| R5 | Losing the keychain entry makes `history.db` unreadable by design (3.7.3). Mitigation: Markdown export, and "Keep and retry" never destroys data. | — | — |
 
 None of the open questions blocks stage 1.
