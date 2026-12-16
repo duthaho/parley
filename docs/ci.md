@@ -8,6 +8,14 @@ TCP listeners or UDP bindings belonging to the app process tree. Windows uses
 a debug binary because the release Windows GUI subsystem discards stderr.
 No Vite dev server is started.
 
+On Windows, a UDP row with a concrete remote IP and nonzero port represents a
+connected datagram socket, not a listener. The gate retains that row in raw
+evidence but rejects unconnected UDP bindings (`*:*`, unspecified peers, zero
+ports or unrecognised formats). TCP `LISTENING` rows still fail for any owned
+PID; there is no process/port exemption. See Microsoft's
+[Winsock connect semantics](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-connect).
+This check validates listeners, not absence of outbound network traffic.
+
 Artifacts named `native-smoke-<runner>-<sha>` contain startup logs, screenshot,
 window/process evidence, listener output and OS/architecture/commit metadata.
 They upload even when the smoke fails and expire after 14 days. Ubuntu uses a

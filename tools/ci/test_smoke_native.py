@@ -9,6 +9,23 @@ spec.loader.exec_module(smoke)
 
 
 class ListenerTests(unittest.TestCase):
+    def test_windows_connected_udp_from_native_failure_is_not_a_listener(self):
+        # Native Windows artifact from run 49792664713, PID in app tree.
+        raw = "  UDP    0.0.0.0:55425          52.123.249.4:443                       6076\n"
+        with patch.object(smoke.sys, "platform", "win32"), patch.object(smoke, "run", return_value=raw):
+            self.assertEqual(smoke.listeners({6076})[1], [])
+
+    def test_windows_udp_wildcards_and_unknown_peers_still_fail_closed(self):
+        for peer in ("*:*", "0.0.0.0:0", "[::]:0", "0.0.0.0:443", "[::]:443", "bad:443", "127.0.0.1:0"):
+            raw = f"  UDP 0.0.0.0:55425 {peer} 6076\n"
+            with self.subTest(peer=peer), patch.object(smoke.sys, "platform", "win32"), patch.object(smoke, "run", return_value=raw):
+                self.assertEqual(smoke.listeners({6076})[1], [raw.strip("\n")])
+
+    def test_windows_connected_ipv6_udp_is_not_a_listener(self):
+        raw = "  UDP [::]:55425 [2606:4700:4700::1111]:443 6076\n"
+        with patch.object(smoke.sys, "platform", "win32"), patch.object(smoke, "run", return_value=raw):
+            self.assertEqual(smoke.listeners({6076})[1], [])
+
     def test_windows_exact_pid_tcp_listeners_and_udp_bindings(self):
         raw = """  Proto Local Foreign State PID
   TCP 127.0.0.1:3000 0.0.0.0:0 LISTENING 123

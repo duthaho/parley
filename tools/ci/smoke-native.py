@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Capture blank-window startup evidence on a native GitHub-hosted runner."""
 import ctypes
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -54,6 +55,19 @@ def process_tree(pid):
         owned |= children
 
 
+def connected_udp_peer(endpoint):
+    """Only a concrete remote IP/port proves a connected datagram socket.
+
+    Wildcards, zero ports and unrecognised formats remain listener candidates.
+    """
+    try:
+        host, port = endpoint.rsplit(":", 1)
+        return (0 < int(port) <= 65535
+                and not ipaddress.ip_address(host.strip("[]")).is_unspecified)
+    except ValueError:
+        return False
+
+
 def listeners(pids):
     if sys.platform == "win32":
         raw = run("netstat", "-ano")
@@ -61,7 +75,9 @@ def listeners(pids):
         for line in raw.splitlines():
             fields = line.split()
             if fields and fields[0] in ("TCP", "UDP") and fields[-1].isdigit():
-                if int(fields[-1]) in pids and (fields[0] == "UDP" or "LISTENING" in fields):
+                listening = (fields[0] == "TCP" and "LISTENING" in fields)
+                listening |= (fields[0] == "UDP" and not connected_udp_peer(fields[2]))
+                if int(fields[-1]) in pids and listening:
                     matches.append(line)
         return raw, matches
     # lsof returns 1 for an empty match. Treat other failures as errors.
