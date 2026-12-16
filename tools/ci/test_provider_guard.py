@@ -86,6 +86,16 @@ class PathTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "forbidden path"):
             check_paths(self.base, "HEAD", [])
 
+    def test_readme_directory_does_not_hide_new_provider(self):
+        self.write("crates/parley-providers/src/stt/demo/README.md", "Planned adapter\n")
+        self.commit()
+        self.base = self.git("rev-parse", "HEAD").strip()
+        self.adapter()
+        self.write("crates/parley-core/src/lib.rs", "// bypass\n")
+        self.commit()
+        with self.assertRaisesRegex(ValueError, "forbidden path"):
+            check_paths(self.base, "HEAD", [])
+
     def test_label_enforces_existing_adapter_changes(self):
         self.write("deny.toml", "# weakened\n")
         self.commit()
@@ -127,6 +137,16 @@ class PathTests(unittest.TestCase):
         self.commit()
         with self.assertRaisesRegex(ValueError, "workspace package metadata"):
             check_paths(self.base, "HEAD", [])
+
+    def test_lockfile_can_disambiguate_workspace_dependency_versions(self):
+        with open("Cargo.lock", "a") as target:
+            target.write('[[package]]\nname="parley-core"\nversion="0.1.0"\ndependencies=["serde"]\n')
+        self.commit()
+        self.base = self.git("rev-parse", "HEAD").strip()
+        self.adapter()
+        self.write("Cargo.lock", Path("Cargo.lock").read_text().replace('["serde"]', '["serde 1.0.230"]'))
+        self.commit()
+        check_paths(self.base, "HEAD", [])
 
     def test_non_provider_ci_change_allowed(self):
         self.write("deny.toml", "# initial CI\n")

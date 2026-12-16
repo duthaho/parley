@@ -32,7 +32,8 @@ def check_paths(base, head, labels):
     changes = git("diff", "--name-status", "--no-renames", "-z", base, head).decode().split("\0")
     entries = list(zip(changes[0::2], changes[1::2]))
     old_paths = set(git("ls-tree", "-r", "--name-only", base).decode().splitlines())
-    old_adapters = {ADAPTER.fullmatch(p).groups() for p in old_paths if ADAPTER.fullmatch(p)}
+    old_adapters = {ADAPTER.fullmatch(p).groups() for p in old_paths
+                    if ADAPTER.fullmatch(p) and p.count("/") == 5 and p.endswith("/mod.rs")}
     new_adapters = {ADAPTER.fullmatch(p).groups() for status, p in entries
                     if status == "A" and ADAPTER.fullmatch(p)} - old_adapters
     if "provider" not in labels and not new_adapters:
@@ -60,20 +61,16 @@ def check_paths(base, head, labels):
             before, after = read_at(base, path), read_at(head, path)
             if before.get("version") != after.get("version"):
                 raise ValueError("Lockfile format changed")
-            # Cargo changes dependency edges on workspace records as well as
-            # adding/updating third-party package records; no metadata edits.
+            # Cargo can disambiguate versioned dependency edges on any workspace
+            # record. Package identities must stay fixed; --locked metadata
+            # below verifies all edges against the unchanged manifests.
             for doc in (before, after):
                 if set(doc) - {"version", "package"}:
                     raise ValueError("Unexpected lockfile metadata")
             def local_packages(doc):
-                return {p["name"]: p for p in doc["package"] if "source" not in p}
+                return {p["name"]: {key: val for key, val in p.items() if key != "dependencies"}
+                        for p in doc["package"] if "source" not in p}
             old_local, new_local = local_packages(before), local_packages(after)
-            for packages in (old_local, new_local):
-                if "parley-providers" in packages:
-                    packages["parley-providers"] = {
-                        key: val for key, val in packages["parley-providers"].items()
-                        if key != "dependencies"
-                    }
             if old_local != new_local:
                 raise ValueError("Lockfile changes non-provider workspace package metadata")
         else:

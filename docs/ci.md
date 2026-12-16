@@ -64,8 +64,10 @@ Add the `provider` label to provider PRs. The guard also detects a new adapter
 directory without that label. Such PRs may change only
 `crates/parley-providers/src/{stt,translate,llm}/<id>/**`, add crates.io normal
 dependencies in `crates/parley-providers/Cargo.toml`, and update `Cargo.lock`.
-Existing dependency declarations, package/build metadata, features and other
-workspace package records cannot change. Rename destinations and sources are
+Existing manifest dependency declarations, package/build metadata, features
+and workspace package identities cannot change. Cargo may update lockfile
+dependency edges to disambiguate versions; locked metadata validates those
+edges against the unchanged manifests. Rename destinations and sources are
 checked separately. Adapter files must be regular files. Label changes rerun
 the check. Existing-adapter-only changes need the label to enable path checks;
 the network graph check always runs. Infrastructure and API changes belong in
