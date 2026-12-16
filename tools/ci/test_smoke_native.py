@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -50,6 +51,39 @@ class ListenerTests(unittest.TestCase):
                             smoke.listeners({123})
                     else:
                         self.assertEqual(smoke.listeners({123})[1], [])
+
+    def test_mac_connected_udp_is_recorded_but_not_a_listener(self):
+        import subprocess
+        raw = ("WebKit 123 user 9u IPv4 0x1 0t0 UDP 10.0.0.1:55425->52.123.249.4:443\n"
+               "WebKit 123 user 10u IPv4 0x2 0t0 UDP *:5353\n"
+               "App 123 user 11u IPv4 0x3 0t0 TCP *:3000 (LISTEN)\n")
+        result = subprocess.CompletedProcess([], 0, stdout=raw, stderr="")
+        with patch.object(smoke.sys, "platform", "darwin"), patch.object(smoke.subprocess, "run", return_value=result):
+            self.assertEqual(smoke.listeners({123})[1], raw.splitlines()[1:])
+            self.assertEqual(smoke.connections(raw, {123}), raw.splitlines()[:1])
+
+    def test_windows_connections_artifact_excludes_listeners_and_foreign_pids(self):
+        raw = ("  UDP 0.0.0.0:55425 52.123.249.4:443 6076\n"
+               "  UDP 0.0.0.0:5353 *:* 6076\n"
+               "  TCP 10.0.0.1:56645 52.123.249.4:443 ESTABLISHED 6076\n"
+               "  TCP 0.0.0.0:3000 0.0.0.0:0 LISTENING 6076\n"
+               "  TCP 10.0.0.1:56646 52.123.249.4:443 ESTABLISHED 1234\n")
+        with patch.object(smoke.sys, "platform", "win32"):
+            self.assertEqual(smoke.connections(raw, {6076}), [raw.splitlines()[0], raw.splitlines()[2]])
+
+    def test_windows_process_evidence_names_only_owned_processes(self):
+        raw = json.dumps([
+            {"ProcessId": 123, "ParentProcessId": 1, "Name": "parley-desktop.exe"},
+            {"ProcessId": 456, "ParentProcessId": 123, "Name": "msedgewebview2.exe"},
+            {"ProcessId": 789, "ParentProcessId": 1, "Name": "unrelated.exe"},
+        ])
+        evidence = []
+        with patch.object(smoke.sys, "platform", "win32"), patch.object(smoke, "run", return_value=raw):
+            self.assertEqual(smoke.process_tree(123, evidence), {123, 456})
+        self.assertEqual(evidence, [
+            {"pid": 123, "parent_pid": 1, "name": "parley-desktop.exe"},
+            {"pid": 456, "parent_pid": 123, "name": "msedgewebview2.exe"},
+        ])
 
     def test_recursive_process_ownership(self):
         raw = "1 0\n123 1\n456 123\n789 456\n999 1\n"

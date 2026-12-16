@@ -40,17 +40,24 @@ def windows_window(pid):
     return found[0] if found else None
 
 
-def process_tree(pid):
+def process_tree(pid, evidence=None):
     if sys.platform == "win32":
         raw = run("powershell", "-NoProfile", "-Command",
-                  "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId | ConvertTo-Json -Compress")
-        rows = [(int(p["ProcessId"]), int(p["ParentProcessId"])) for p in json.loads(raw)]
+                  "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name | ConvertTo-Json -Compress")
+        records = json.loads(raw)
+        rows = [(int(p["ProcessId"]), int(p["ParentProcessId"])) for p in records]
+        names = {int(p["ProcessId"]): p.get("Name", "") for p in records}
     else:
-        rows = [tuple(map(int, line.split())) for line in run("ps", "-axo", "pid=,ppid=").splitlines()]
+        records = [line.split(maxsplit=2) for line in run("ps", "-axo", "pid=,ppid=,comm=").splitlines()]
+        rows = [(int(p[0]), int(p[1])) for p in records]
+        names = {int(p[0]): p[2] if len(p) > 2 else "" for p in records}
     owned = {pid}
     while True:
         children = {child for child, parent in rows if parent in owned}
         if children <= owned:
+            if evidence is not None:
+                evidence.extend({"pid": child, "parent_pid": parent, "name": names[child]}
+                                for child, parent in rows if child in owned)
             return owned
         owned |= children
 
@@ -86,7 +93,24 @@ def listeners(pids):
     if result.returncode not in (0, 1) or result.stderr:
         raise RuntimeError(f"lsof failed: {result.stderr}")
     return result.stdout, [line for line in result.stdout.splitlines()
-                           if "(LISTEN)" in line or " UDP " in line]
+                           if "(LISTEN)" in line or (" UDP " in line and "->" not in line)]
+
+
+def connections(raw, pids):
+    """Keep connected sockets separate from listeners for security review."""
+    if sys.platform != "win32":
+        # lsof output was already restricted to the owned process tree.
+        return [line for line in raw.splitlines() if "->" in line]
+    owned = []
+    for line in raw.splitlines():
+        fields = line.split()
+        if len(fields) >= 4 and fields[0] in ("TCP", "UDP") and fields[-1].isdigit():
+            if int(fields[-1]) not in pids:
+                continue
+            if ((fields[0] == "TCP" and "LISTENING" not in fields)
+                    or (fields[0] == "UDP" and connected_udp_peer(fields[2]))):
+                owned.append(line)
+    return owned
 
 
 def main():
@@ -124,8 +148,12 @@ def main():
             for sample in range(3):
                 if app.poll() is not None:
                     raise RuntimeError("App exited during evidence capture")
-                pids = process_tree(app.pid)
+                processes = []
+                pids = process_tree(app.pid, processes)
                 raw, matches = listeners(pids)
+                (OUT / f"processes-{sample}.json").write_text(json.dumps(processes, indent=2))
+                (OUT / f"connections-{sample}.txt").write_text(
+                    "\n".join(connections(raw, pids)) or "No owned connected socket observed.\n")
                 (OUT / f"listeners-{sample}.txt").write_text(
                     f"Owned PIDs: {sorted(pids)}\n{raw}\nOwned listeners: {matches}\n")
                 if matches:

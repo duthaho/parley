@@ -79,6 +79,32 @@ class PathTests(unittest.TestCase):
         self.commit()
         check_paths(self.base, "HEAD", [])
 
+    def test_base_advancing_in_core_does_not_count_as_provider_change(self):
+        self.adapter()
+        self.commit()
+        head = self.git("rev-parse", "HEAD").strip()
+        self.git("checkout", "-qb", "advanced-base", self.base)
+        self.write("crates/parley-core/src/lib.rs", "// new base change\n")
+        self.commit()
+        check_paths("HEAD", head, ["provider"])
+
+    def test_manifest_comparison_uses_common_ancestor(self):
+        self.adapter()
+        with open(MANIFEST, "a") as target:
+            target.write('serde="1"\n')
+        self.commit()
+        head = self.git("rev-parse", "HEAD").strip()
+        self.git("checkout", "-qb", "advanced-base", self.base)
+        self.write(MANIFEST, Path(MANIFEST).read_text().replace('[package]', '[package]\ndescription="New on base"'))
+        self.commit()
+        check_paths("HEAD", head, ["provider"])
+
+    def test_flat_adapter_file_cannot_bypass_guard_without_label(self):
+        self.write("crates/parley-providers/src/stt/demo.rs", "// invalid flat adapter layout\n")
+        self.commit()
+        with self.assertRaisesRegex(ValueError, "forbidden path"):
+            check_paths(self.base, "HEAD", [])
+
     def test_new_adapter_cannot_touch_core_even_without_label(self):
         self.adapter()
         self.write("crates/parley-core/src/lib.rs", "// bypass\n")

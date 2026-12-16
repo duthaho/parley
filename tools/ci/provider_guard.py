@@ -7,6 +7,7 @@ import subprocess
 import tomllib
 
 ADAPTER = re.compile(r"^crates/parley-providers/src/(stt|translate|llm)/([^/]+)/.+$")
+PROVIDER_SOURCE = re.compile(r"^crates/parley-providers/src/(stt|translate|llm)/")
 MANIFEST = "crates/parley-providers/Cargo.toml"
 NETWORK = {
     "reqwest", "reqwest-websocket", "hyper", "hyper-util", "hyper-rustls",
@@ -29,15 +30,17 @@ def manifest_without_dependencies(value):
 
 
 def check_paths(base, head, labels):
+    # PR changes start at the common ancestor, not the moving base branch tip.
+    # Use this revision consistently for both the diff and TOML comparisons.
+    base = git("merge-base", base, head).decode().strip()
     changes = git("diff", "--name-status", "--no-renames", "-z", base, head).decode().split("\0")
     entries = list(zip(changes[0::2], changes[1::2]))
-    old_paths = set(git("ls-tree", "-r", "--name-only", base).decode().splitlines())
-    old_adapters = {ADAPTER.fullmatch(p).groups() for p in old_paths
-                    if ADAPTER.fullmatch(p) and p.count("/") == 5 and p.endswith("/mod.rs")}
-    new_adapters = {ADAPTER.fullmatch(p).groups() for status, p in entries
-                    if status == "A" and ADAPTER.fullmatch(p)} - old_adapters
-    if "provider" not in labels and not new_adapters:
-        print("No provider label or new adapter; path restriction not applicable.")
+    # Also catch flat files/invalid layouts; they must not bypass restrictions
+    # merely because discovery will not compile them yet.
+    new_provider_files = any(status == "A" and PROVIDER_SOURCE.match(path)
+                             for status, path in entries)
+    if "provider" not in labels and not new_provider_files:
+        print("No provider label or new provider file; path restriction not applicable.")
         return
     for status, path in entries:
         if ADAPTER.fullmatch(path):

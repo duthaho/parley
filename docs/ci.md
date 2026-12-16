@@ -15,6 +15,12 @@ ports or unrecognised formats). TCP `LISTENING` rows still fail for any owned
 PID; there is no process/port exemption. See Microsoft's
 [Winsock connect semantics](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-connect).
 This check validates listeners, not absence of outbound network traffic.
+macOS likewise treats an lsof UDP row containing `->` as connected, while
+unconnected UDP bindings still fail. Native Windows/macOS artifacts separate
+`connections-<sample>.txt` from listener evidence and include
+`processes-<sample>.json` with PID, parent PID and executable name, so security
+review can attribute WebView2/WebKit connections without collecting command
+lines or credentials.
 
 Artifacts named `native-smoke-<runner>-<sha>` contain startup logs, screenshot,
 window/process evidence, listener output and OS/architecture/commit metadata.
@@ -68,15 +74,18 @@ crate still require code review.
 
 ## Provider PR boundary
 
-Add the `provider` label to provider PRs. The guard also detects a new adapter
-directory without that label. Such PRs may change only
+Add the `provider` label to provider PRs. The guard also detects any new file
+under a provider kind without that label, including invalid flat layouts such
+as `stt/demo.rs` (which are rejected). Such PRs may change only
 `crates/parley-providers/src/{stt,translate,llm}/<id>/**`, add crates.io normal
 dependencies in `crates/parley-providers/Cargo.toml`, and update `Cargo.lock`.
 Existing manifest dependency declarations, package/build metadata, features
 and workspace package identities cannot change. Cargo may update lockfile
 dependency edges to disambiguate versions; locked metadata validates those
 edges against the unchanged manifests. Rename destinations and sources are
-checked separately. Adapter files must be regular files. Label changes rerun
+checked separately. All comparisons use the common ancestor (`git merge-base`)
+of the base and head; new commits on the base are not attributed to the PR.
+Adapter files must be regular files. Label changes rerun
 the check. Existing-adapter-only changes need the label to enable path checks;
 the network graph check always runs. Infrastructure and API changes belong in
 a separate PR from a provider addition.
