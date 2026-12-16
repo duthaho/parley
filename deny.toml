@@ -45,11 +45,12 @@ multiple-versions = "allow"
 wildcards = "deny"
 allow-wildcard-paths = true
 # cargo-deny checks immediate parents. The existing approved transport uses
-# reqwest-websocket -> reqwest, so this exact wrapper is also required.
+# reqwest-websocket -> reqwest; the all-target graph also includes Tauri's
+# platform transport. These exact wrappers are required for the approved shell.
 # tools/ci/provider_guard.py checks every adapter dependency path and stops
 # traversal ONLY at parley-provider-api (including third-party SDK bypasses).
 deny = [
-  { name = "reqwest", wrappers = ["parley-provider-api", "reqwest-websocket"] },
+  { name = "reqwest", wrappers = ["parley-provider-api", "reqwest-websocket", "tauri"] },
   { name = "reqwest-websocket", wrappers = ["parley-provider-api"] },
   { name = "hyper", wrappers = ["parley-provider-api", "reqwest", "hyper-util", "hyper-rustls"] },
   { name = "hyper-util", wrappers = ["parley-provider-api", "reqwest", "hyper-rustls"] },

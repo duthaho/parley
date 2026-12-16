@@ -43,9 +43,10 @@ review must review these exceptions before merging.
 **Important cargo-deny semantics:** wrappers check immediate parents, not an
 entire approved subtree. The skeleton already uses
 `parley-provider-api -> reqwest-websocket -> reqwest`, and reqwest itself uses
-hyper. Consequently reqwest needs both `parley-provider-api` and
-`reqwest-websocket` as wrappers; using only the former would fail the approved
-skeleton. The reqwest-websocket wrapper is itself restricted to
+hyper. The all-target graph also includes Tauri's own platform transport.
+Consequently reqwest needs `parley-provider-api`, `reqwest-websocket` and
+`tauri` as wrappers; using only the first would fail the approved skeleton.
+The reqwest-websocket wrapper is itself restricted to
 `wrappers = ["parley-provider-api"]`. Exact transport internals are listed for
 hyper/tungstenite as well. This behavior is documented in the
 [cargo-deny wrapper reference](https://embarkstudios.github.io/cargo-deny/checks/bans/cfg.html#wrappers).
