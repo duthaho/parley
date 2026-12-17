@@ -221,6 +221,8 @@ struct Source {
                         AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
                         AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY |
                         (mic ? 0 : AUDCLNT_STREAMFLAGS_LOOPBACK);
+    // Shared event-driven streams require duration and periodicity to be zero.
+    // Wait on ready below; do not poll a minimum-size buffer with Sleep.
     require(client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, &format,
                                nullptr));
     require(client->SetEventHandle(ready.h));
@@ -261,14 +263,20 @@ struct Source {
         try {
           process();
         } catch (HRESULT hr) {
-          if (s2::permission_denied(static_cast<std::uint32_t>(hr)))
+          if (s2::permission_denied(static_cast<std::uint32_t>(hr))) {
+            log.event(name, "process_access_denied", hr, 0, backend);
             throw;
+          }
           log.event(name, "process_fallback", hr, 0, backend);
           close();
           endpoint(enumerator);
         }
       } else
         endpoint(enumerator);
+      UINT32 buffer_frames = 0;
+      require(client->GetBufferSize(&buffer_frames));
+      log.event(name, "capture_buffer_capacity", S_OK,
+                static_cast<double>(buffer_frames) / 16.0, backend);
       require(client->Start());
       started_at = now_ms();
       ever_started = true;
@@ -407,6 +415,7 @@ int wmain(int argc, wchar_t **argv) {
     } registration{enumerator.p, notifications.p};
     Source remote("remote", false, std::wstring(argv[3]) == L"endpoint"),
         mic("mic", true, false);
+    const HANDLE capture_events[] = {remote.ready.h, mic.ready.h};
     SYSTEM_INFO info{};
     GetSystemInfo(&info);
     SetConsoleCtrlHandler(stop_handler, TRUE);
@@ -449,7 +458,11 @@ int wmain(int argc, wchar_t **argv) {
         previous_cpu = current_cpu;
         previous_sample = stamp;
       }
-      Sleep(5);
+      // Both sources are drained on every wake. Timeout keeps keyboard input,
+      // device notifications and retries responsive even when no audio arrives.
+      const DWORD wait = WaitForMultipleObjects(2, capture_events, FALSE, 10);
+      if (wait == WAIT_FAILED)
+        throw HRESULT_FROM_WIN32(GetLastError());
     }
     remote.finish(log);
     mic.finish(log);

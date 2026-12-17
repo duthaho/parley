@@ -1,8 +1,8 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $build = Join-Path $PSScriptRoot 'build'
-& cmake -S $PSScriptRoot -B $build -G 'Visual Studio 17 2022' -A x64
-if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed. Install VS Build Tools 2022 + Windows SDK 10.0.20348 or newer.' }
+& cmake -S $PSScriptRoot -B $build -A x64
+if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed. Install Build Tools for Visual Studio (2022 or 2026), its C++ CMake tools, and Windows SDK 10.0.20348 or newer. Send the terminal error if it persists.' }
 & cmake --build $build --config Release
 if ($LASTEXITCODE -ne 0) { throw 'Build failed. Send the terminal error with your report.' }
 & ctest --test-dir $build -C Release --output-on-failure
