@@ -1,0 +1,9 @@
+/target/
+node_modules/
+ui/dist/
+app/src-tauri/gen/
+output/
+__pycache__/
+.env
+.env.*
+!.env.example

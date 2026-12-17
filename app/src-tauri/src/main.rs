@@ -1,0 +1,32 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+use parley_core::{MetadataEvent, log_metadata};
+
+fn main() -> std::process::ExitCode {
+    parley_providers::link_adapters();
+    log_metadata(MetadataEvent::AppStarted);
+    let result = tauri::Builder::default()
+        .setup(|app| {
+            tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
+                .on_navigation(|url| {
+                    let local_origin = match url.scheme() {
+                        "tauri" => url.host_str() == Some("localhost"),
+                        "http" | "https" => url.host_str() == Some("tauri.localhost"),
+                        _ => false,
+                    };
+                    local_origin
+                        && url.port().is_none()
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                })
+                .build()?;
+            log_metadata(MetadataEvent::MainWindowReady);
+            Ok(())
+        })
+        .run(tauri::generate_context!());
+    if result.is_err() {
+        log_metadata(MetadataEvent::AppRuntimeFailed);
+        return std::process::ExitCode::FAILURE;
+    }
+    log_metadata(MetadataEvent::AppStopped);
+    std::process::ExitCode::SUCCESS
+}
