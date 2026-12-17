@@ -1,0 +1,174 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  workflow_dispatch:
+
+# Fork code gets a read-only token, no credentials in git config, no secrets.
+# Never change this to pull_request_target with an untrusted checkout.
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  policy:
+    name: Provider boundaries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12.8'
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: '1.99.1'
+      - run: python -m unittest discover -s tools/ci -p 'test_*.py' -v
+      - name: Check provider paths and network graph
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          if [ -n "$BASE_SHA" ]; then
+            # Use the base policy so a provider PR cannot relax its own guard.
+            # Bootstrap fallback is needed for the initial CI PR only.
+            guard="$RUNNER_TEMP/provider_guard.py"
+            if git cat-file -e "$BASE_SHA:tools/ci/provider_guard.py"; then
+              git show "$BASE_SHA:tools/ci/provider_guard.py" > "$guard"
+            else
+              cp tools/ci/provider_guard.py "$guard"
+            fi
+            python "$guard" --base "$BASE_SHA" --head "$HEAD_SHA" --event "$GITHUB_EVENT_PATH"
+          else
+            python tools/ci/provider_guard.py
+          fi
+
+  supply-chain:
+    name: Supply chain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.22.2'
+          cache: npm
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: '1.99.1'
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: supply-chain
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - run: cargo install cargo-deny --version 0.22.3 --locked
+      - run: cargo install cargo-audit --version 0.23.0 --locked
+      - run: cargo deny --locked check advisories licenses bans sources
+      - run: cargo audit
+      - run: npm ci --ignore-scripts
+      - run: npm audit --audit-level=high
+
+  build-test:
+    name: Build and test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.22.2'
+          cache: npm
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: '1.99.1'
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: desktop
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Ubuntu prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run ui:build
+      - run: cargo fmt --all -- --check
+      - run: cargo test --workspace --locked
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Build static desktop app
+        run: npm run app:build -- --debug --ci -- --locked
+
+  smoke:
+    name: Native smoke (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.22.2'
+          cache: npm
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12.8'
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: '1.99.1'
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: desktop
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Ubuntu prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xvfb dbus-x11 x11-utils imagemagick iproute2
+      - run: npm ci
+      - name: Build debug static app (keeps Windows stderr available)
+        run: npm run app:build -- --debug --ci -- --locked
+      - name: Ubuntu window, screenshot, startup log and listeners
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p output/desktop-smoke
+          python -c "import json,platform,subprocess; from pathlib import Path; Path('output/desktop-smoke/metadata.json').write_text(json.dumps(dict(os=platform.platform(),architecture=platform.machine(),commit=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),build='debug, Xvfb'),indent=2))"
+          dbus-run-session -- python tools/smoke-desktop.py target/debug/parley-desktop
+      - name: macOS window, screenshot, startup log and listeners
+        if: runner.os == 'macOS'
+        run: python tools/ci/smoke-native.py target/debug/parley-desktop
+      - name: Windows window, screenshot, startup log and listeners
+        if: runner.os == 'Windows'
+        run: python tools/ci/smoke-native.py target/debug/parley-desktop.exe
+      - name: Upload native evidence (including failures)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-smoke-${{ matrix.os }}-${{ github.sha }}
+          path: output/desktop-smoke/
+          if-no-files-found: error
+          retention-days: 14

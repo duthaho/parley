@@ -1,6 +1,6 @@
 use futures_util::{SinkExt, StreamExt};
 use parley_provider_api::*;
-use std::time::Duration;
+use std::{io::ErrorKind, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -262,6 +262,15 @@ fn redaction_covers_headers_query_known_secrets_and_utf8_truncation() {
 
 #[tokio::test]
 async fn websocket_uses_same_auth_transport_and_message_limit() {
+    assert_websocket_frame_limit(MAX_WS_MESSAGE_BYTES + 1).await;
+}
+
+#[tokio::test]
+async fn websocket_rejection_releases_backpressured_fixture() {
+    assert_websocket_frame_limit(MAX_WS_MESSAGE_BYTES * 8).await;
+}
+
+async fn assert_websocket_frame_limit(inbound_bytes: usize) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
@@ -280,12 +289,21 @@ async fn websocket_uses_same_auth_transport_and_message_limit() {
         ws.send(tungstenite::Message::Text("ok".into()))
             .await
             .unwrap();
-        // Exceed inbound frame/message limit; the wrapper must not expose it.
-        ws.send(tungstenite::Message::Text(
-            "x".repeat(MAX_WS_MESSAGE_BYTES + 1).into(),
-        ))
-        .await
-        .unwrap();
+        // The large-frame case exceeds socket buffers too, so backpressure
+        // cannot hide a teardown deadlock. The client rejects the header
+        // without draining this body.
+        let result = ws
+            .send(tungstenite::Message::Text("x".repeat(inbound_bytes).into()))
+            .await;
+        if let Err(error) = result {
+            assert!(
+                matches!(error, tungstenite::Error::Io(ref io) if matches!(
+                    io.kind(),
+                    ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe
+                )),
+                "unexpected oversized-frame fixture error: {error}"
+            );
+        }
     });
     let http = http();
     let mut req = WsRequest::new(format!("ws://{addr}"));
@@ -305,5 +323,11 @@ async fn websocket_uses_same_auth_transport_and_message_limit() {
     .unwrap();
     assert!(matches!(ws.next().await, Some(Ok(WsMessage::Text(text))) if text == "ok"));
     assert!(matches!(ws.next().await, Some(Err(_))));
-    server.await.unwrap();
+    // Release the rejected connection before joining a potentially blocked
+    // server writer. Keeping it alive leaves both sides waiting on macOS.
+    drop(ws);
+    tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .expect("oversized-frame fixture must finish after client rejection")
+        .unwrap();
 }

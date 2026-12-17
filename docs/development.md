@@ -4,7 +4,7 @@ Contract reference: [DUTH-240 design, approved revision 2598dcc](https://github.
 
 ## Run and check
 
-Use a current stable Rust toolchain (edition 2024), Node 22.12+ and npm. Install the [Tauri v2 platform prerequisites](https://v2.tauri.app/start/prerequisites/) for your machine: Xcode command line tools on macOS; MSVC and WebView2 on Windows; GTK3, WebKitGTK 4.1 and build tools on Ubuntu. The committed Cargo/npm lockfiles pin the resolved dependencies.
+Use Rust 1.99.1 (pinned in `rust-toolchain.toml`, edition 2024), Node 22.22.2 and npm. Install the [Tauri v2 platform prerequisites](https://v2.tauri.app/start/prerequisites/) for your machine: Xcode command line tools on macOS; MSVC and WebView2 on Windows; GTK3, WebKitGTK 4.1 and build tools on Ubuntu. The committed Cargo/npm lockfiles pin the resolved dependencies.
 
 ```sh
 npm ci
@@ -20,6 +20,9 @@ npm run app:build
 `app:dev` builds the frontend once and loads the static assets through Tauri's custom protocol; it does not start a Vite HTTP server. Rebuild/restart after UI changes. `app:build` builds a release binary without packaging/signing. Packaging and CI matrix belong to DUTH-246/DUTH-261. Cargo tests/builds involving the app require `npm run ui:build` first. Backend-only checks can use `cargo test` / `cargo clippy --all-targets -- -D warnings` without webview system libraries. The temporary desktop icon is generated from `app/icon.svg` using `npm exec tauri icon -- app/icon.svg --output output/icons`; copy `icon.png`, `icon.ico` and `icon.icns` into `app/src-tauri/icons` after regeneration.
 
 ## Boundaries
+
+CI jobs, pinned tool versions, provider boundaries and native smoke evidence
+are described in [CI and supply-chain gates](ci.md).
 
 | Path | Responsibility now |
 |---|---|

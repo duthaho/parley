@@ -82,6 +82,8 @@ def main():
                 pending.extend(child for child in children if child not in owned_pids)
                 owned_pids.update(children)
             sockets = subprocess.check_output(["ss", "-lntup"], text=True)
+            (output / "process-tree.json").write_text(json.dumps(sorted(owned_pids)))
+            (output / "sockets.txt").write_text(sockets)
             owned_sockets = [line for line in sockets.splitlines() if any(f"pid={pid}," in line for pid in owned_pids)]
             (output / "listeners.txt").write_text("\n".join(owned_sockets) or "No TCP/UDP listener owned by the app process tree.\n")
             if owned_sockets:
