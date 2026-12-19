@@ -108,13 +108,33 @@ denial and credential loss on macOS, Windows and a Linux Secret Service desktop.
 Also check native config ACLs. These deferred checks do not block implementing
 the settings UI on Linux under the DUTH-276 ordering decision.
 
-Hiếu-FE must render fields from descriptors, support profile edits, show keychain
-warnings and session-only consent, clear secret inputs after save, and display
-connection-test status. No adapter is hard-coded: the registry can be empty until
-adapter work lands. Complete this on the same branch/PR before code review.
+## Settings UI
+
+`ui/src/settings/` renders the provider screen with no per-adapter code. The
+form is built from `config_schema` properties: `enum` becomes a select,
+`string` (`format: uri` → URL input), `number`/`integer`, `boolean`, and any
+other type a JSON text area. Labels and help text come from optional
+`x-label`/`x-description` `{en,vi}` objects on each property, then `title`/
+`description`, then the property key. Secret fields are password inputs that
+are never prefilled; leaving them blank on edit keeps stored keys, and typing
+any key requires every required key because the saved map replaces the set.
+Inputs are cleared after every save. A `secret_error` shows the keychain
+warning (with Linux Secret Service help) and offers **Use for this session
+only** or **Discard key**; nothing is resubmitted without that click. The
+insecure-network option only turns on after accepting its warning. Each profile
+shows key status from `has_secret`/`secret_error` and a connection test with
+latency or a localized error. Loading, load failure (retry), no adapters and no
+profiles states are covered; UI language follows the system locale (vi/en).
+
+Live provider switching inside a session (AC14 end to end) needs the session
+supervisor and `session_switch_provider` from DUTH-254; the settings UI does not
+fake it.
 
 New dependencies: `keyring` for native credentials; `rusqlite` with bundled
 patched SQLite for non-secret config; `jsonschema` without external resolvers
 for descriptor validation; `uuid` for profile identity; `url` for rejecting
 embedded URL credentials; `serde`, `serde_json`, `tokio` and `zeroize` for IPC,
-timeouts and secret lifetime. No new network client is introduced.
+timeouts and secret lifetime. No new network client is introduced. UI:
+`@tauri-apps/api` (official IPC client, same 2.x line as the Tauri crate),
+`vitest` + `happy-dom` for component tests and `typescript-eslint` so ESLint can
+parse TypeScript in Svelte files (development only).
