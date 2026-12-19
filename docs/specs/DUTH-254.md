@@ -146,11 +146,27 @@ cargo build -p parley-audio --example pulse_smoke --locked
 python3 tools/smoke-audio.py
 ```
 
-Still required before full acceptance: Hiếu-FE integrates session controls and
-the caption window using this contract, verifies plain-text rendering, source/
-timestamps, always-on-top behavior and language selection. No provider cloud key
-was used here; live cloud smoke, real macOS/Windows capture/keychain/ACL checks,
-Wayland/hardware acceptance and measured latency are not claimed.
+## Caption UI
+
+The main window's "Live captions" view owns the session: profile, meeting/output
+language and source selection, the consent acknowledgement naming both provider
+endpoints, start/stop, live provider/output-language switching, provider/capture
+status, gaps/errors, the unsaved-history badge and the full transcript. It keeps
+the session channel; the `captions` window never gets session commands.
+
+`captions` is created hidden by the Rust shell with the same navigation guard:
+frameless, `alwaysOnTop`, `visibleOnAllWorkspaces`, `contentProtected`. The main
+window shows/hides it and `emitTo("captions")` the latest four lines after every
+change; the overlay asks for a snapshot when it starts listening and reports when
+it hides itself. Its capability only allows event listen/emit-to, hide and drag.
+On Linux it shows the fixed screen-share notice. Closing the main window exits.
+
+WAV paths are typed by the user as absolute paths (no dialog plugin is added).
+Native macOS/Windows sources are not offered yet; those platforms see WAV only.
+
+Not claimed: live cloud smoke with real keys, native macOS/Windows capture,
+keychain/ACL checks, window level over full-screen apps on macOS, Wayland mode
+selection (`GDK_BACKEND=x11`/notice, S4) and measured latency.
 
 Dependencies added: `hound` reads WAV; `ort` runs the pinned Silero model;
 SQLCipher's bundled build encrypts history; `getrandom` obtains OS randomness.
