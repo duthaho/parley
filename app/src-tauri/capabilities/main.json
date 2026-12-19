@@ -1,7 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Local blank window. No commands or plugins are exposed yet.",
+  "description": "Local main window may manage provider profiles. No secret getters or plugins.",
   "windows": ["main"],
-  "permissions": []
+  "permissions": [
+    "allow-provider-adapters",
+    "allow-provider-profile-save",
+    "allow-provider-profile-get",
+    "allow-provider-profile-list",
+    "allow-provider-profile-test"
+  ]
 }

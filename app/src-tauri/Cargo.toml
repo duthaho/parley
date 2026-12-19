@@ -10,5 +10,6 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 parley-core.workspace = true
 parley-providers.workspace = true
+parley-secrets = { path = "../../crates/parley-secrets" }
 [lints]
 workspace = true

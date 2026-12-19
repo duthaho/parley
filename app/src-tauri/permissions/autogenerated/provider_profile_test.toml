@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-provider-profile-test"
+description = "Enables the provider_profile_test command without any pre-configured scope."
+commands.allow = ["provider_profile_test"]
+
+[[permission]]
+identifier = "deny-provider-profile-test"
+description = "Denies the provider_profile_test command without any pre-configured scope."
+commands.deny = ["provider_profile_test"]

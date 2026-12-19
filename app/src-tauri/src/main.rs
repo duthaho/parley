@@ -1,11 +1,20 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use parley_core::{MetadataEvent, log_metadata};
+mod settings;
 
 fn main() -> std::process::ExitCode {
     parley_providers::link_adapters();
     log_metadata(MetadataEvent::AppStarted);
     let result = tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            settings::provider_adapters,
+            settings::provider_profile_save,
+            settings::provider_profile_get,
+            settings::provider_profile_list,
+            settings::provider_profile_test,
+        ])
         .setup(|app| {
+            settings::initialize(app)?;
             tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
                 .on_navigation(|url| {
                     let local_origin = match url.scheme() {

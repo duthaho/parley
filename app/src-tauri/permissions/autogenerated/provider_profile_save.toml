@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-provider-profile-save"
+description = "Enables the provider_profile_save command without any pre-configured scope."
+commands.allow = ["provider_profile_save"]
+
+[[permission]]
+identifier = "deny-provider-profile-save"
+description = "Denies the provider_profile_save command without any pre-configured scope."
+commands.deny = ["provider_profile_save"]
