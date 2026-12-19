@@ -255,6 +255,14 @@ fn config_migration_up_down_up_and_future_schema_guard() {
     ))
     .unwrap();
     db.execute_batch(include_str!(
+        "../../parley-store/migrations/002_credential_state.up.sql"
+    ))
+    .unwrap();
+    db.execute_batch(include_str!(
+        "../../parley-store/migrations/002_credential_state.down.sql"
+    ))
+    .unwrap();
+    db.execute_batch(include_str!(
         "../../parley-store/migrations/001_profiles.down.sql"
     ))
     .unwrap();
@@ -267,9 +275,112 @@ fn config_migration_up_down_up_and_future_schema_guard() {
         "../../parley-store/migrations/001_profiles.up.sql"
     ))
     .unwrap();
-    db.pragma_update(None, "user_version", 2).unwrap();
+    db.execute_batch(include_str!(
+        "../../parley-store/migrations/002_credential_state.up.sql"
+    ))
+    .unwrap();
+    assert_eq!(
+        db.pragma_query_value::<u32, _>(None, "user_version", |r| r.get(0))
+            .unwrap(),
+        2
+    );
+    db.pragma_update(None, "user_version", 3).unwrap();
     assert_eq!(
         ProfileStore::from_connection(db).err().unwrap().code,
         "CONFIG_VERSION_UNSUPPORTED"
     );
+}
+
+#[test]
+fn session_override_never_reactivates_old_persistent_key_when_it_expires() {
+    let mut settings = service();
+    let id = settings.save(input("ok")).unwrap().id;
+    let mut temporary = input("ok");
+    temporary.id = Some(id.clone());
+    temporary.session_only = true;
+    temporary.config["endpoint"] = json!("https://new.example.test");
+    temporary
+        .secrets
+        .as_mut()
+        .unwrap()
+        .insert("api_key".into(), Zeroizing::new("temporary-key".into()));
+    settings.save(temporary).unwrap();
+    assert!(settings.prepare(&id).is_ok());
+    settings.end_session();
+    assert_eq!(
+        settings.prepare(&id).err().unwrap().code,
+        "PROVIDER_SECRET_MISSING"
+    );
+}
+
+#[test]
+fn failed_credential_update_and_interrupted_acknowledgement_remain_blocked_after_restart() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct FailWrites(Fake, Arc<AtomicBool>);
+    impl CredentialBackend for FailWrites {
+        fn read(&self, account: &str) -> Result<Zeroizing<String>, SecretError> {
+            self.0.read(account)
+        }
+        fn write(&self, account: &str, value: &str) -> Result<(), SecretError> {
+            if self.1.load(Ordering::Relaxed) {
+                Err(SecretError::Locked)
+            } else {
+                self.0.write(account, value)
+            }
+        }
+        fn delete(&self, account: &str) -> Result<(), SecretError> {
+            self.0.delete(account)
+        }
+    }
+    let directory = std::env::current_dir()
+        .unwrap()
+        .join("output")
+        .join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("config.db");
+    let data = Fake::default();
+    let failing = Arc::new(AtomicBool::new(false));
+    let mut settings =
+        Settings::open(&path, Box::new(FailWrites(data.clone(), failing.clone()))).unwrap();
+    let id = settings.save(input("ok")).unwrap().id;
+    failing.store(true, Ordering::Relaxed);
+    let mut changed = input("ok");
+    changed.id = Some(id.clone());
+    changed.config["endpoint"] = json!("https://new.example.test");
+    changed
+        .secrets
+        .as_mut()
+        .unwrap()
+        .insert("api_key".into(), Zeroizing::new("replacement-key".into()));
+    assert_eq!(
+        settings.save(changed).unwrap().secret_error,
+        Some("KEYCHAIN_LOCKED")
+    );
+    // A deliberately readable old vault entry must not make this profile usable.
+    assert_eq!(settings.prepare(&id).err().unwrap().code, "KEYCHAIN_LOCKED");
+    drop(settings);
+    let mut settings = Settings::open(&path, Box::new(data.clone())).unwrap();
+    assert_eq!(settings.prepare(&id).err().unwrap().code, "KEYCHAIN_LOCKED");
+    // Fail the acknowledgement after the keychain has already accepted the new key.
+    let external = Connection::open(&path).unwrap();
+    external.execute_batch("CREATE TRIGGER block_ack BEFORE UPDATE OF credential_error ON provider_profiles WHEN NEW.credential_error IS NULL BEGIN SELECT RAISE(FAIL, 'simulated disk failure'); END;").unwrap();
+    let mut retry = input("ok");
+    retry.id = Some(id.clone());
+    assert_eq!(
+        settings.save(retry).err().unwrap().code,
+        "CONFIG_STORE_FAILED"
+    );
+    assert_eq!(
+        settings.prepare(&id).err().unwrap().code,
+        "PROVIDER_SECRET_PENDING"
+    );
+    drop(settings);
+    let settings = Settings::open(&path, Box::new(data)).unwrap();
+    assert_eq!(
+        settings.prepare(&id).err().unwrap().code,
+        "PROVIDER_SECRET_PENDING"
+    );
+    drop(settings);
+    drop(external);
+    std::fs::remove_dir_all(directory).unwrap();
 }

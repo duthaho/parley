@@ -118,6 +118,9 @@ impl ProfileSecrets {
     pub fn clear_session(&mut self) {
         self.session.clear();
     }
+    pub fn has_session(&self, id: &str) -> bool {
+        self.session.contains_key(id)
+    }
 }
 
 #[cfg(test)]

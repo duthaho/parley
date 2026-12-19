@@ -162,7 +162,7 @@ impl Settings {
                 return Err(invalid());
             }
         }
-        let id = match input.id {
+        let (id, previous_error) = match input.id {
             Some(id) => {
                 valid_id(&id)?;
                 let existing = self.get(&id)?;
@@ -178,9 +178,10 @@ impl Settings {
                         return Err(invalid());
                     }
                 }
-                id
+                let previous_error = self.db.get(&id)?.credential_error;
+                (id, previous_error)
             }
-            None => uuid::Uuid::new_v4().to_string(),
+            None => (uuid::Uuid::new_v4().to_string(), None),
         };
         // Config survives a keychain outage, as required by D1. Report the outage
         // explicitly; the user must opt into a separate session-only submission.
@@ -191,19 +192,46 @@ impl Settings {
             name: input.name.trim().into(),
             config: input.config.to_string(),
             allow_insecure_network: input.allow_insecure_network,
+            // Commit an invalidation before touching the non-transactional vault.
+            // Crashes, keychain failures or failed DB acknowledgement fail closed.
+            credential_error: if input.secrets.is_some() {
+                Some("PROVIDER_SECRET_PENDING".into())
+            } else {
+                previous_error
+            },
         })?;
-        let secret_error = input
-            .secrets
-            .and_then(|values| self.secrets.save(&id, values, input.session_only).err())
-            .map(SecretError::code);
+        let mut secret_error = None;
+        if let Some(values) = input.secrets {
+            secret_error = self
+                .secrets
+                .save(&id, values, input.session_only)
+                .err()
+                .map(SecretError::code);
+            self.db.set_credential_error(
+                &id,
+                secret_error.or(if input.session_only {
+                    Some("SESSION_ONLY")
+                } else {
+                    None
+                }),
+            )?;
+        }
         Ok(SavedProfile { id, secret_error })
     }
     pub fn get(&self, id: &str) -> Result<ProfileView, SettingsError> {
         valid_id(id)?;
         let row = self.db.get(id)?;
         let d = descriptor(&row.adapter_id)?;
+        let blocked = match row.credential_error.as_deref() {
+            Some("SESSION_ONLY") if self.secrets.has_session(id) => None,
+            Some("SESSION_ONLY") => Some("PROVIDER_SECRET_MISSING"),
+            Some(error) => Some(stored_secret_error(error)),
+            None => None,
+        };
         let (has_secret, secret_error) = if d.secret_fields.is_empty() {
             (false, None)
+        } else if let Some(error) = blocked {
+            (false, Some(error))
         } else {
             match self.secrets.fields(id) {
                 Ok(fields) => (
@@ -235,6 +263,9 @@ impl Settings {
     /// session untouched; DUTH-254 owns transcript and stream generation fencing.
     pub fn prepare(&self, id: &str) -> Result<PreparedProvider, SettingsError> {
         let profile = self.get(id)?;
+        if let Some(code) = profile.secret_error {
+            return Err(SettingsError { code });
+        }
         let d = descriptor(&profile.adapter_id)?;
         validate_config(d, &profile.config)?;
         let secrets = if d.secret_fields.is_empty() {
@@ -307,6 +338,15 @@ impl PreparedProvider {
 }
 fn descriptor(id: &str) -> Result<&'static ProviderDescriptor, SettingsError> {
     crate::adapters().find(|d| d.id == id).ok_or_else(invalid)
+}
+fn stored_secret_error(error: &str) -> &'static str {
+    match error {
+        "KEYCHAIN_UNAVAILABLE" => "KEYCHAIN_UNAVAILABLE",
+        "KEYCHAIN_LOCKED" => "KEYCHAIN_LOCKED",
+        "PROVIDER_SECRET_MISSING" => "PROVIDER_SECRET_MISSING",
+        "PROVIDER_SECRET_INVALID" => "PROVIDER_SECRET_INVALID",
+        _ => "PROVIDER_SECRET_PENDING",
+    }
 }
 fn valid_id(id: &str) -> Result<(), SettingsError> {
     if uuid::Uuid::parse_str(id).is_ok_and(|v| v.to_string() == id) {

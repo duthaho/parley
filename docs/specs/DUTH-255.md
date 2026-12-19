@@ -41,7 +41,8 @@ The config save survives unavailable/locked keychain storage and returns the
 profile ID plus `secret_error`. The UI must show this warning and offer an
 **explicit** session-only resubmission; it must not silently fall back. Keychain
 errors are `KEYCHAIN_UNAVAILABLE`, `KEYCHAIN_LOCKED`, `PROVIDER_SECRET_MISSING`
-or `PROVIDER_SECRET_INVALID`.
+or `PROVIDER_SECRET_INVALID`. An interrupted credential update is reported as
+`PROVIDER_SECRET_PENDING` and requires resubmitting credentials.
 
 `allow_insecure_network` defaults to false. The UI must require explicit warning
 acceptance to enable it. `ProviderHttp` remains the only adapter transport: TLS
@@ -62,12 +63,18 @@ before reporting success. No plaintext file, environment or kernel-keyutils
 fallback is configured. Session-only maps and retrieved buffers are zeroized on
 drop. Native APIs and IPC necessarily make transient copies while handling input.
 
-Migration `001_profiles.up.sql` is transactional and idempotently gated by
-`user_version`. Its explicit `.down.sql` drops profiles and is for isolated
+Migrations `001_profiles.up.sql` and `002_credential_state.up.sql` are
+transactional and gated by `user_version`. Explicit `.down.sql` files are for isolated
 developer/test rollback only; the application never runs it. Future unknown
 schema versions fail without modifying the DB. No shared database was migrated.
 Config DB writes and OS keychain writes cannot be atomic across the two systems:
 metadata may be saved while credentials fail, which is surfaced in `secret_error`.
+The DB commits a pending marker before touching the vault and only clears it
+after a successful credential write/read-back. Failures and interrupted DB
+acknowledgements therefore block provider preparation, including after restart;
+an old key cannot be reused against changed config. Session-only writes leave a
+persisted session marker, so expiry/restart cannot reactivate a previous stored
+key either. Users must explicitly re-enter credentials to make that profile usable.
 
 ## Session integration (DUTH-254)
 
