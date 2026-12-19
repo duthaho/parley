@@ -58,7 +58,8 @@ deny = [
   { name = "async-tungstenite", wrappers = ["parley-provider-api", "reqwest-websocket"] },
   { name = "tokio-tungstenite", wrappers = ["parley-provider-api"] },
   { name = "tungstenite", wrappers = ["parley-provider-api", "reqwest-websocket", "async-tungstenite", "tokio-tungstenite"] },
-  { name = "ureq", wrappers = ["parley-provider-api"] },
+  # ONNX Runtime's build-only binary downloader verifies the pinned archive hash.
+  { name = "ureq", wrappers = ["parley-provider-api", "ort-sys"] },
   { name = "isahc", wrappers = ["parley-provider-api"] },
   { name = "surf", wrappers = ["parley-provider-api"] },
   { name = "curl", wrappers = ["parley-provider-api"] },

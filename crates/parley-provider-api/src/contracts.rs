@@ -140,6 +140,15 @@ pub trait SttProvider: Send + Sync {
 pub trait SttStream: Send {
     async fn send(&mut self, frame: AudioFrame) -> Result<(), ProviderError>;
     async fn next_event(&mut self) -> Option<Result<SttEvent, ProviderError>>;
+    /// Signal input EOF without consuming the stream, then drain final events.
+    /// Existing adapters may only support close; those fail explicitly at EOF.
+    async fn finish(&mut self) -> Result<(), ProviderError> {
+        Err(ProviderError::new(
+            crate::ProviderErrorKind::Provider,
+            false,
+            "EOF unsupported",
+        ))
+    }
     async fn close(self: Box<Self>) -> Result<(), ProviderError>;
 }
 pub struct SttToken {

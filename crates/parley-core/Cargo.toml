@@ -6,6 +6,8 @@ publish.workspace = true
 [dependencies]
 jsonschema = { version = "0.33", default-features = false }
 parley-provider-api.workspace = true
+parley-audio = { path = "../parley-audio" }
+futures-util.workspace = true
 parley-store = { path = "../parley-store" }
 parley-secrets = { path = "../parley-secrets" }
 serde.workspace = true
@@ -15,7 +17,8 @@ zeroize = { version = "1.8", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
 url = "2"
 [dev-dependencies]
-rusqlite = { version = "0.44", features = ["bundled"] }
+hound = "3.5"
+rusqlite = { version = "0.44", features = ["bundled-sqlcipher-vendored-openssl"] }
 tokio = { workspace = true, features = ["test-util"] }
 [lints]
 workspace = true

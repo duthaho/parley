@@ -8,6 +8,10 @@
     "allow-provider-profile-save",
     "allow-provider-profile-get",
     "allow-provider-profile-list",
-    "allow-provider-profile-test"
+    "allow-provider-profile-test",
+    "allow-session-start",
+    "allow-session-stop",
+    "allow-session-set-output-lang",
+    "allow-session-switch-provider"
   ]
 }

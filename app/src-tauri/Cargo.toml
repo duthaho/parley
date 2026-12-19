@@ -11,5 +11,10 @@ tauri = { version = "2", features = [] }
 parley-core.workspace = true
 parley-providers.workspace = true
 parley-secrets = { path = "../../crates/parley-secrets" }
+parley-audio = { path = "../../crates/parley-audio" }
+parley-store = { path = "../../crates/parley-store" }
+parley-provider-api.workspace = true
+tokio.workspace = true
+serde.workspace = true
 [lints]
 workspace = true
