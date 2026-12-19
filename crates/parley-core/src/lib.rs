@@ -1,5 +1,5 @@
-//! Session orchestration is implemented in DUTH-254; no capture or persistence
-//! starts when the skeleton window opens.
+//! Session orchestration is implemented in DUTH-254; no capture starts on open.
+pub mod settings;
 use parley_provider_api::{ProviderDescriptor, ProviderError, ProviderHttp};
 
 pub fn adapters() -> impl Iterator<Item = &'static ProviderDescriptor> {

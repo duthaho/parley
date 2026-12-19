@@ -81,6 +81,16 @@ impl ProviderHttp {
         SecretRef(field.to_owned())
     }
 
+    /// Core can reject known credentials in non-secret config without retrieving
+    /// plaintext or using the truncated, presentation-only redaction result.
+    pub fn contains_secret_text(&self, text: &str) -> bool {
+        self.secrets
+            .0
+            .values()
+            .filter(|v| !v.is_empty())
+            .any(|value| text.contains(value.as_str()) || text.contains(&encoded_secret(value)))
+    }
+
     /// Second-pass redaction for core, before error details reach IPC.
     /// Logs must still use error.code(), never content from this method.
     pub fn redact_error(&self, mut error: ProviderError) -> ProviderError {
@@ -99,13 +109,7 @@ impl ProviderHttp {
         values.sort_by_key(|v| std::cmp::Reverse(v.len()));
         for value in values {
             redacted = redacted.replace(value.as_str(), "[REDACTED]");
-            let encoded: String =
-                reqwest::Url::parse_with_params("https://redact.invalid", [("v", value.as_str())])
-                    .expect("constant URL")
-                    .query()
-                    .unwrap_or_default()
-                    .trim_start_matches("v=")
-                    .to_owned();
+            let encoded = encoded_secret(value);
             redacted = redacted.replace(&encoded, "[REDACTED]");
         }
         redacted = SENSITIVE
@@ -358,6 +362,15 @@ impl ProviderHttp {
             .map(|client| (client, secrets_permitted))
             .map_err(|_| network_error())
     }
+}
+
+fn encoded_secret(value: &str) -> String {
+    reqwest::Url::parse_with_params("https://redact.invalid", [("v", value)])
+        .expect("constant URL")
+        .query()
+        .unwrap_or_default()
+        .trim_start_matches("v=")
+        .to_owned()
 }
 
 fn references_secret(headers: &[(String, RequestValue)], query: &[(String, RequestValue)]) -> bool {

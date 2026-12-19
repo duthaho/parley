@@ -3,5 +3,7 @@ name = "parley-store"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+[dependencies]
+rusqlite = { version = "0.44", features = ["bundled"] }
 [lints]
 workspace = true

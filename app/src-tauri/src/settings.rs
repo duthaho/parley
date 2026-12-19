@@ -1,0 +1,77 @@
+use parley_core::settings::{
+    AdapterView, ConnectionTest, ProfileView, SaveProfile, SavedProfile, Settings, SettingsError,
+};
+use parley_secrets::NativeKeychain;
+use std::sync::{Arc, Mutex};
+use tauri::{Manager, State};
+
+pub struct SettingsState(Arc<Mutex<Settings>>);
+pub fn initialize(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let path = app.path().app_config_dir()?;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&path)?;
+    app.manage(SettingsState(Arc::new(Mutex::new(Settings::open(
+        &path.join("config.db"),
+        Box::new(NativeKeychain),
+    )?))));
+    Ok(())
+}
+fn failed() -> SettingsError {
+    SettingsError {
+        code: "SETTINGS_UNAVAILABLE",
+    }
+}
+
+#[tauri::command]
+pub fn provider_adapters() -> Vec<AdapterView> {
+    parley_core::settings::provider_adapters()
+}
+
+// Native keychain may show an unlock dialog; keep all blocking work off the UI thread.
+async fn run<T: Send + 'static>(
+    state: &State<'_, SettingsState>,
+    action: impl FnOnce(&mut Settings) -> Result<T, SettingsError> + Send + 'static,
+) -> Result<T, SettingsError> {
+    let shared = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut settings = shared.lock().map_err(|_| failed())?;
+        action(&mut settings)
+    })
+    .await
+    .map_err(|_| failed())?
+}
+#[tauri::command]
+pub async fn provider_profile_save(
+    state: State<'_, SettingsState>,
+    input: SaveProfile,
+) -> Result<SavedProfile, SettingsError> {
+    run(&state, move |s| s.save(input)).await
+}
+#[tauri::command]
+pub async fn provider_profile_get(
+    state: State<'_, SettingsState>,
+    id: String,
+) -> Result<ProfileView, SettingsError> {
+    run(&state, move |s| s.get(&id)).await
+}
+#[tauri::command]
+pub async fn provider_profile_list(
+    state: State<'_, SettingsState>,
+) -> Result<Vec<ProfileView>, SettingsError> {
+    run(&state, |s| s.list()).await
+}
+#[tauri::command]
+pub async fn provider_profile_test(
+    state: State<'_, SettingsState>,
+    id: String,
+) -> Result<ConnectionTest, SettingsError> {
+    let prepared = run(&state, move |s| s.prepare(&id)).await?;
+    // No settings lock is held during network IO.
+    Ok(prepared.test().await)
+}
