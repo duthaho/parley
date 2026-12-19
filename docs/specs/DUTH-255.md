@@ -1,8 +1,8 @@
 # DUTH-255: Provider profiles and native credentials
 
 Implements the backend of DUTH-240 AC12/13 and the profile preparation seam for
-AC14, following `docs/design/DUTH-240.md` §§3.4, 3.6–3.8. UI settings and live
-session switching still need integration before this issue meets all its ACs.
+AC14, following `docs/design/DUTH-240.md` §§3.4, 3.6–3.8. AC14 end to end
+(live switching, transcript kept on provider error/timeout) moved to DUTH-254.
 
 ## IPC contract
 
@@ -51,9 +51,10 @@ other hosts still prohibits secrets, and redirects to another origin fail closed
 
 ## Storage and lifetime
 
-`config.db` in the native app config directory holds non-secret profile metadata
-only. Unix creation uses directory mode `0700` and file mode `0600`; Windows uses
-the user's application config directory and inherited OS ACLs. Existing file
+`config.db` in the native app data directory (`app_data_dir()`, shared with the
+history store per design §3.7) holds non-secret profile metadata only. Unix
+creation uses directory mode `0700` and file mode `0600`; Windows uses the
+user's application data directory and inherited OS ACLs. Existing file
 permissions are not rewritten. No meeting history DB is created here.
 
 Native keyring uses macOS Keychain, Windows Credential Manager or Linux Secret
@@ -89,8 +90,8 @@ The session supervisor owns stream shutdown, gaps, bounded retries, generation
 fencing for late events, and transcript preservation. Drop all provider instances
 and transports before `Settings::end_session()` to clear the session-only vault.
 There is deliberately no fake session lifecycle or switching IPC in this PR:
-the current base contains no session engine. AC14 end-to-end acceptance remains
-pending DUTH-254 integration.
+the current base contains no session engine. AC14 end-to-end acceptance is
+scoped to DUTH-254.
 
 ## Verification and remaining delivery
 

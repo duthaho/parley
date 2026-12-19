@@ -7,7 +7,7 @@ use tauri::{Manager, State};
 
 pub struct SettingsState(Arc<Mutex<Settings>>);
 pub fn initialize(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let path = app.path().app_config_dir()?;
+    let path = app.path().app_data_dir()?;
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
