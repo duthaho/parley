@@ -1,10 +1,25 @@
 import type { Locale } from './ipc';
 
+export const locales: readonly Locale[] = ['vi', 'en'];
+const storageKey = 'parley.locale';
+
 export function detectLocale(languages: readonly string[] = navigator.languages): Locale {
   return languages[0]?.toLowerCase().startsWith('vi') ? 'vi' : 'en';
 }
 
+export function initialLocale(storage: Pick<Storage, 'getItem'> = localStorage): Locale {
+  const saved = storage.getItem(storageKey);
+  return saved === 'vi' || saved === 'en' ? saved : detectLocale();
+}
+
+export function saveLocale(locale: Locale, storage: Pick<Storage, 'setItem'> = localStorage) {
+  storage.setItem(storageKey, locale);
+}
+
+export const localeNames: Record<Locale, string> = { vi: 'Tiếng Việt', en: 'English' };
+
 const en = {
+  language: 'Language',
   title: 'Providers',
   intro: 'Speech-to-text, translation and assistant services use your own API keys. Keys are kept in the operating system keychain and never shown again.',
   loading: 'Loading providers…',
@@ -126,6 +141,7 @@ const en = {
 export type MessageKey = keyof typeof en;
 
 const vi: Record<MessageKey, string> = {
+  language: 'Ngôn ngữ',
   title: 'Nhà cung cấp',
   intro: 'Dịch vụ nhận dạng giọng nói, dịch và trợ lý dùng API key của bạn. Key được giữ trong keychain của hệ điều hành và không bao giờ hiển thị lại.',
   loading: 'Đang tải nhà cung cấp…',
@@ -141,7 +157,7 @@ const vi: Record<MessageKey, string> = {
   kind_stt: 'Nhận dạng giọng nói',
   kind_translate: 'Dịch',
   kind_llm: 'Trợ lý',
-  locality_cloud: 'Cloud',
+  locality_cloud: 'Đám mây',
   locality_local: 'Trên máy',
   keySaved: 'Đã lưu key',
   keyMissing: 'Thiếu key',
@@ -226,7 +242,7 @@ const vi: Record<MessageKey, string> = {
   status: 'Trạng thái',
   switchHint: 'Đổi profile giữa phiên vẫn giữ transcript. Audio và văn bản sau đó được gửi tới dịch vụ mới.',
   switching: 'Đang đổi…',
-  transcript: 'Transcript',
+  transcript: 'Bản ghi lời nói',
   transcriptEmpty: 'Phụ đề sẽ hiện ở đây khi có người nói.',
   transcriptIdle: 'Bắt đầu phụ đề để xem transcript ở đây.',
   translating: 'Đang dịch…',
@@ -244,86 +260,92 @@ const vi: Record<MessageKey, string> = {
   overlayDrag: 'Kéo để di chuyển',
 };
 
-const errors: Record<Locale, Record<string, string>> = {
-  en: {
-    KEYCHAIN_UNAVAILABLE: 'No system keychain is available.',
-    KEYCHAIN_LOCKED: 'The system keychain is locked or access was denied.',
-    PROVIDER_SECRET_MISSING: 'The key is missing. Enter it again.',
-    PROVIDER_SECRET_INVALID: 'The stored key is unreadable. Enter it again.',
-    PROVIDER_SECRET_PENDING: 'A previous key update did not finish. Enter the key again.',
-    PROVIDER_CONFIG_INVALID: 'The settings are not valid for this provider.',
-    PROVIDER_PROFILE_NOT_FOUND: 'This profile no longer exists.',
-    PROVIDER_AUTH: 'The provider rejected the key.',
-    PROVIDER_RATE_LIMITED: 'The provider is rate limiting requests. Try again later.',
-    PROVIDER_TIMEOUT: 'The provider did not respond in time.',
-    PROVIDER_NETWORK: 'Could not reach the provider.',
-    PROVIDER_QUOTA: 'The provider quota is exhausted.',
-    PROVIDER_UNSUPPORTED_LANGUAGE: 'The provider does not support this language.',
-    PROVIDER_ERROR: 'The provider returned an error.',
-    CONFIG_STORE_FAILED: 'Could not write the settings file.',
-    CONFIG_VERSION_UNSUPPORTED: 'The settings file was created by a newer Parley version.',
-    SETTINGS_UNAVAILABLE: 'Settings are temporarily unavailable.',
-    IPC_FAILED: 'Parley could not complete the request.',
-    SESSION_ACTIVE: 'A caption session is already running.',
-    SESSION_NOT_FOUND: 'The caption session is no longer running.',
-    SESSION_STOPPING: 'The session is stopping.',
-    SESSION_CONFIG_INVALID: 'The session settings are not valid.',
-    SESSION_TASK_FAILED: 'Part of the caption pipeline stopped unexpectedly.',
-    CONSENT_REQUIRED: 'Confirm where meeting audio and text are sent.',
-    CAPTURE_DEVICE_UNAVAILABLE: 'The audio device is not available.',
-    CAPTURE_FILE_INVALID: 'The file could not be read. Use an existing 16 kHz mono 16-bit WAV file.',
-    CAPTURE_UNSUPPORTED: 'This audio source is not supported on this computer yet.',
-    CAPTURE_BUFFER_OVERFLOW: 'Audio arrived faster than it could be processed; this source stopped.',
-    VAD_UNAVAILABLE: 'Speech detection could not start.',
-    PROVIDER_REPLACED: 'The provider was switched.',
-    TRANSLATION_BUSY: 'Too many lines are waiting for translation.',
-    SESSION_ONLY: 'Saved only for this session.',
-    STORE_ERROR: 'The history store failed.',
-    STORE_BUSY: 'The history store is in use by another Parley window.',
-    STORE_KEY_MISSING: 'The history key is missing from the keychain.',
-    STORE_KEY_MISMATCH: 'The history key in the keychain does not match the saved history.',
-    STORE_MIGRATION_FAILED: 'The history store could not be upgraded.',
-  },
-  vi: {
-    KEYCHAIN_UNAVAILABLE: 'Máy không có keychain hệ thống.',
-    KEYCHAIN_LOCKED: 'Keychain hệ thống đang khóa hoặc bị từ chối truy cập.',
-    PROVIDER_SECRET_MISSING: 'Thiếu key. Hãy nhập lại.',
-    PROVIDER_SECRET_INVALID: 'Không đọc được key đã lưu. Hãy nhập lại.',
-    PROVIDER_SECRET_PENDING: 'Lần cập nhật key trước chưa hoàn tất. Hãy nhập lại key.',
-    PROVIDER_CONFIG_INVALID: 'Cấu hình không hợp lệ với nhà cung cấp này.',
-    PROVIDER_PROFILE_NOT_FOUND: 'Profile này không còn tồn tại.',
-    PROVIDER_AUTH: 'Nhà cung cấp từ chối key.',
-    PROVIDER_RATE_LIMITED: 'Nhà cung cấp đang giới hạn tần suất. Thử lại sau.',
-    PROVIDER_TIMEOUT: 'Nhà cung cấp không phản hồi kịp.',
-    PROVIDER_NETWORK: 'Không kết nối được tới nhà cung cấp.',
-    PROVIDER_QUOTA: 'Đã hết hạn mức của nhà cung cấp.',
-    PROVIDER_UNSUPPORTED_LANGUAGE: 'Nhà cung cấp không hỗ trợ ngôn ngữ này.',
-    PROVIDER_ERROR: 'Nhà cung cấp trả về lỗi.',
-    CONFIG_STORE_FAILED: 'Không ghi được file cài đặt.',
-    CONFIG_VERSION_UNSUPPORTED: 'File cài đặt được tạo bởi phiên bản Parley mới hơn.',
-    SETTINGS_UNAVAILABLE: 'Cài đặt tạm thời không dùng được.',
-    IPC_FAILED: 'Parley không thực hiện được yêu cầu.',
-    SESSION_ACTIVE: 'Đang có một phiên phụ đề chạy.',
-    SESSION_NOT_FOUND: 'Phiên phụ đề không còn chạy.',
-    SESSION_STOPPING: 'Phiên đang dừng.',
-    SESSION_CONFIG_INVALID: 'Cài đặt phiên không hợp lệ.',
-    SESSION_TASK_FAILED: 'Một phần của luồng phụ đề dừng bất thường.',
-    CONSENT_REQUIRED: 'Xác nhận nơi audio và văn bản cuộc họp được gửi tới.',
-    CAPTURE_DEVICE_UNAVAILABLE: 'Thiết bị audio không dùng được.',
-    CAPTURE_FILE_INVALID: 'Không đọc được file. Dùng file WAV 16 kHz mono 16-bit có sẵn.',
-    CAPTURE_UNSUPPORTED: 'Máy này chưa hỗ trợ nguồn audio này.',
-    CAPTURE_BUFFER_OVERFLOW: 'Audio đến nhanh hơn tốc độ xử lý; nguồn này đã dừng.',
-    VAD_UNAVAILABLE: 'Không khởi động được bộ phát hiện giọng nói.',
-    PROVIDER_REPLACED: 'Đã đổi nhà cung cấp.',
-    TRANSLATION_BUSY: 'Có quá nhiều câu đang chờ dịch.',
-    SESSION_ONLY: 'Chỉ lưu cho phiên này.',
-    STORE_ERROR: 'Kho lịch sử bị lỗi.',
-    STORE_BUSY: 'Kho lịch sử đang được một cửa sổ Parley khác dùng.',
-    STORE_KEY_MISSING: 'Keychain không còn key của lịch sử.',
-    STORE_KEY_MISMATCH: 'Key lịch sử trong keychain không khớp với lịch sử đã lưu.',
-    STORE_MIGRATION_FAILED: 'Không nâng cấp được kho lịch sử.',
-  },
+const enErrors = {
+  KEYCHAIN_UNAVAILABLE: 'No system keychain is available.',
+  KEYCHAIN_LOCKED: 'The system keychain is locked or access was denied.',
+  PROVIDER_SECRET_MISSING: 'The key is missing. Enter it again.',
+  PROVIDER_SECRET_INVALID: 'The stored key is unreadable. Enter it again.',
+  PROVIDER_SECRET_PENDING: 'A previous key update did not finish. Enter the key again.',
+  PROVIDER_CONFIG_INVALID: 'The settings are not valid for this provider.',
+  PROVIDER_PROFILE_NOT_FOUND: 'This profile no longer exists.',
+  PROVIDER_AUTH: 'The provider rejected the key.',
+  PROVIDER_RATE_LIMITED: 'The provider is rate limiting requests. Try again later.',
+  PROVIDER_TIMEOUT: 'The provider did not respond in time.',
+  PROVIDER_NETWORK: 'Could not reach the provider.',
+  PROVIDER_QUOTA: 'The provider quota is exhausted.',
+  PROVIDER_UNSUPPORTED_LANGUAGE: 'The provider does not support this language.',
+  PROVIDER_ERROR: 'The provider returned an error.',
+  CONFIG_STORE_FAILED: 'Could not write the settings file.',
+  CONFIG_VERSION_UNSUPPORTED: 'The settings file was created by a newer Parley version.',
+  SETTINGS_UNAVAILABLE: 'Settings are temporarily unavailable.',
+  IPC_FAILED: 'Parley could not complete the request.',
+  SESSION_ACTIVE: 'A caption session is already running.',
+  SESSION_NOT_FOUND: 'The caption session is no longer running.',
+  SESSION_STOPPING: 'The session is stopping.',
+  SESSION_CONFIG_INVALID: 'The session settings are not valid.',
+  SESSION_TASK_FAILED: 'Part of the caption pipeline stopped unexpectedly.',
+  CONSENT_REQUIRED: 'Confirm where meeting audio and text are sent.',
+  CAPTURE_DEVICE_UNAVAILABLE: 'The audio device is not available.',
+  CAPTURE_FILE_INVALID: 'The file could not be read. Use an existing 16 kHz mono 16-bit WAV file.',
+  CAPTURE_UNSUPPORTED: 'This audio source is not supported on this computer yet.',
+  CAPTURE_BUFFER_OVERFLOW: 'Audio arrived faster than it could be processed; this source stopped.',
+  VAD_UNAVAILABLE: 'Speech detection could not start.',
+  PROVIDER_REPLACED: 'The provider was switched.',
+  TRANSLATION_BUSY: 'Too many lines are waiting for translation.',
+  SESSION_ONLY: 'Saved only for this session.',
+  STORE_ERROR: 'The history store failed.',
+  STORE_BUSY: 'The history store is in use by another Parley window.',
+  STORE_KEY_MISSING: 'The history key is missing from the keychain.',
+  STORE_KEY_MISMATCH: 'The history key in the keychain does not match the saved history.',
+  STORE_MIGRATION_FAILED: 'The history store could not be upgraded.',
+} as const;
+
+export type ErrorCode = keyof typeof enErrors;
+
+const viErrors: Record<ErrorCode, string> = {
+  KEYCHAIN_UNAVAILABLE: 'Máy không có keychain hệ thống.',
+  KEYCHAIN_LOCKED: 'Keychain hệ thống đang khóa hoặc bị từ chối truy cập.',
+  PROVIDER_SECRET_MISSING: 'Thiếu key. Hãy nhập lại.',
+  PROVIDER_SECRET_INVALID: 'Không đọc được key đã lưu. Hãy nhập lại.',
+  PROVIDER_SECRET_PENDING: 'Lần cập nhật key trước chưa hoàn tất. Hãy nhập lại key.',
+  PROVIDER_CONFIG_INVALID: 'Cấu hình không hợp lệ với nhà cung cấp này.',
+  PROVIDER_PROFILE_NOT_FOUND: 'Profile này không còn tồn tại.',
+  PROVIDER_AUTH: 'Nhà cung cấp từ chối key.',
+  PROVIDER_RATE_LIMITED: 'Nhà cung cấp đang giới hạn tần suất. Thử lại sau.',
+  PROVIDER_TIMEOUT: 'Nhà cung cấp không phản hồi kịp.',
+  PROVIDER_NETWORK: 'Không kết nối được tới nhà cung cấp.',
+  PROVIDER_QUOTA: 'Đã hết hạn mức của nhà cung cấp.',
+  PROVIDER_UNSUPPORTED_LANGUAGE: 'Nhà cung cấp không hỗ trợ ngôn ngữ này.',
+  PROVIDER_ERROR: 'Nhà cung cấp trả về lỗi.',
+  CONFIG_STORE_FAILED: 'Không ghi được file cài đặt.',
+  CONFIG_VERSION_UNSUPPORTED: 'File cài đặt được tạo bởi phiên bản Parley mới hơn.',
+  SETTINGS_UNAVAILABLE: 'Cài đặt tạm thời không dùng được.',
+  IPC_FAILED: 'Parley không thực hiện được yêu cầu.',
+  SESSION_ACTIVE: 'Đang có một phiên phụ đề chạy.',
+  SESSION_NOT_FOUND: 'Phiên phụ đề không còn chạy.',
+  SESSION_STOPPING: 'Phiên đang dừng.',
+  SESSION_CONFIG_INVALID: 'Cài đặt phiên không hợp lệ.',
+  SESSION_TASK_FAILED: 'Một phần của luồng phụ đề dừng bất thường.',
+  CONSENT_REQUIRED: 'Xác nhận nơi audio và văn bản cuộc họp được gửi tới.',
+  CAPTURE_DEVICE_UNAVAILABLE: 'Thiết bị audio không dùng được.',
+  CAPTURE_FILE_INVALID: 'Không đọc được file. Dùng file WAV 16 kHz mono 16-bit có sẵn.',
+  CAPTURE_UNSUPPORTED: 'Máy này chưa hỗ trợ nguồn audio này.',
+  CAPTURE_BUFFER_OVERFLOW: 'Audio đến nhanh hơn tốc độ xử lý; nguồn này đã dừng.',
+  VAD_UNAVAILABLE: 'Không khởi động được bộ phát hiện giọng nói.',
+  PROVIDER_REPLACED: 'Đã đổi nhà cung cấp.',
+  TRANSLATION_BUSY: 'Có quá nhiều câu đang chờ dịch.',
+  SESSION_ONLY: 'Chỉ lưu cho phiên này.',
+  STORE_ERROR: 'Kho lịch sử bị lỗi.',
+  STORE_BUSY: 'Kho lịch sử đang được một cửa sổ Parley khác dùng.',
+  STORE_KEY_MISSING: 'Keychain không còn key của lịch sử.',
+  STORE_KEY_MISMATCH: 'Key lịch sử trong keychain không khớp với lịch sử đã lưu.',
+  STORE_MIGRATION_FAILED: 'Không nâng cấp được kho lịch sử.',
 };
+
+export const catalogs = {
+  en: { messages: en as Record<MessageKey, string>, errors: enErrors as Record<ErrorCode, string> },
+  vi: { messages: vi, errors: viErrors },
+} satisfies Record<Locale, unknown>;
 
 export type Translate = ((key: MessageKey, params?: Record<string, string | number>) => string) & {
   error: (code: string) => string;
@@ -331,10 +353,10 @@ export type Translate = ((key: MessageKey, params?: Record<string, string | numb
 };
 
 export function translator(locale: Locale): Translate {
-  const table = locale === 'vi' ? vi : en;
+  const { messages: table, errors } = catalogs[locale];
   const t = ((key: MessageKey, params?: Record<string, string | number>) =>
     table[key].replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name] ?? ''))) as Translate;
-  t.error = (code) => errors[locale][code] ?? `${errors[locale].IPC_FAILED} (${code})`;
+  t.error = (code) => (errors as Record<string, string>)[code] ?? `${errors.IPC_FAILED} (${code})`;
   t.locale = locale;
   return t;
 }

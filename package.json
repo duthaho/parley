@@ -9,6 +9,7 @@
     "app:build": "cd app && tauri build --no-bundle",
     "ui:build": "npm run build --workspace ui",
     "ui:test": "npm test --workspace ui",
+    "ui:layout": "npm run layout --workspace ui",
     "lint": "eslint ui/src && npm run check --workspace ui"
   },
   "devDependencies": {

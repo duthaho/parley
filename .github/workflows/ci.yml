@@ -112,6 +112,9 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run ui:test
+      - name: UI layout check (vi/en at 420 and 960 px)
+        if: runner.os == 'Linux'
+        run: npm run ui:layout
       - run: npm run ui:build
       - run: cargo fmt --all -- --check
       - run: cargo test --workspace --locked

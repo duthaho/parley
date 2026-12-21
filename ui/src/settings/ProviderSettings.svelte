@@ -151,16 +151,16 @@
   .settings { max-width: 1040px; margin: 0 auto; padding: 24px; }
   header h1 { margin: 0 0 4px; font-size: 1.5rem; }
   h2 { font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 20px 0 8px; }
-  .layout { display: grid; gap: 24px; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; }
   .layout.with-form { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); align-items: start; }
-  @media (max-width: 760px) { .layout.with-form { grid-template-columns: 1fr; } }
+  @media (max-width: 760px) { .layout.with-form { grid-template-columns: minmax(0, 1fr); } }
   .profiles { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
   .profile h3 { margin: 0; font-size: 1rem; }
   .profile .hint { margin: 2px 0 0; }
   .profile-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
   .badge { font-size: 0.8rem; padding: 2px 8px; border-radius: 999px; white-space: nowrap; border: 1px solid currentColor; }
   .badge.ok { color: var(--ok); }
-  .badge.warn { color: var(--warn); white-space: normal; text-align: right; max-width: 55%; }
+  .badge.warn { color: var(--warn); white-space: normal; text-align: right; max-width: 55%; border-radius: 8px; }
   .badge.muted { color: var(--muted); }
   .test-result { margin: 8px 0 0; font-size: 0.9rem; }
   .test-result:empty { margin: 0; }
