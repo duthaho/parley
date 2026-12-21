@@ -123,6 +123,14 @@ Missing/unavailable/locked vault or wrong/missing key for an existing DB selects
 the identical schema in RAM, without replacing the existing DB/key. OS swap is
 the accepted MVP residual risk from the design.
 
+History and profile opens share a process-wide SQLCipher bootstrap gate. The
+bundled build uses `SQLITE_EXTRA_INIT`, whose hook runs after SQLite publishes
+its initialized state. A `OnceLock` completes one empty in-memory open and
+checks `cipher_version` before any store-owned connection can proceed. Bootstrap
+failure is cached and fails closed; callers do not retry. Subsequent connections
+and session work remain concurrent. A fresh-process test covers concurrent and
+staggered first-use arrivals, including working RAM schema initialization.
+
 The store sets WAL, foreign keys, secure deletion, and memory temp storage. Unix
 directory/file permissions are 0700/0600, including existing history files;
 Windows uses the user app-data directory's inherited ACLs, to be verified on real

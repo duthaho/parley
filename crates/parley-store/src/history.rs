@@ -37,6 +37,7 @@ pub struct HistoryStore {
 }
 impl HistoryStore {
     pub fn open(directory: &Path, vault: &dyn CredentialBackend) -> Result<Self, StoreError> {
+        crate::initialize_sqlcipher().map_err(failed)?;
         // Do not touch history paths when the native vault cannot be reached.
         if let Err(error @ (SecretError::Unavailable | SecretError::Locked)) = vault.read("db-key")
         {
@@ -136,6 +137,7 @@ impl HistoryStore {
         }
     }
     pub fn ephemeral(reason: &'static str) -> Result<Self, StoreError> {
+        crate::initialize_sqlcipher().map_err(failed)?;
         let db = Connection::open_in_memory().map_err(failed)?;
         apply_key(&db, &random_key()?)?;
         Self::initialize(
