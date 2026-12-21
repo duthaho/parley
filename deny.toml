@@ -16,6 +16,13 @@ allow = [
 [licenses.private]
 ignore = true
 
+# DUTH-288: duthaho approved the bundled SQLCipher license combination for
+# encrypted transcript storage. Scope blessing/WTFPL to sqlcipher-src only;
+# neither license is approved for other crates.
+[[licenses.exceptions]]
+name = "sqlcipher-src"
+allow = ["blessing", "WTFPL"]
+
 # Existing Tauri HTML/CSS parser dependencies. MPL permits commercial use;
 # preserve notices and source availability for covered files when distributing.
 # Keep these exceptions narrow; new copyleft dependencies require review.
