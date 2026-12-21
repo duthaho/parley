@@ -162,3 +162,36 @@ it('keeps the running session and transcript when visiting Providers and returni
   expect(tauriSessionApi.start).toHaveBeenCalledTimes(1);
   expect(tauriSessionApi.stop).not.toHaveBeenCalled();
 });
+
+it('refreshes profiles saved during a running session without stopping it or losing the transcript', async () => {
+  profiles = adapters.map((adapter, index) => ({
+    id: `profile-${index}`, adapter_id: adapter.id, kind: adapter.kind,
+    name: adapter.kind, config: { endpoint: `https://${adapter.kind}.example.com` },
+    has_secret: false, secret_error: null, allow_insecure_network: false,
+  }));
+  let emit: (event: SessionEvent) => void = () => undefined;
+  vi.mocked(tauriSessionApi.start).mockImplementation(async (_input, onEvent) => {
+    emit = onEvent;
+    return { session_id: 'meeting', history: 'ephemeral', history_reason: 'KEYCHAIN_UNAVAILABLE' };
+  });
+  await render();
+  const consent = field('I understand') as HTMLInputElement;
+  consent.checked = true;
+  consent.dispatchEvent(new Event('change', { bubbles: true }));
+  flushSync();
+  await click('Start captions');
+  emit({
+    type: 'caption.final', segment_tmp_id: 'utterance', segment_id: 'segment', session_id: 'meeting',
+    source: 'remote', seq: 1, start_ms: 0, end_ms: 1000, lang: 'en', text: 'Preserve this transcript',
+  });
+  flushSync();
+  await click('Providers');
+  await addProfile('stt', 'Backup speech');
+  await click('Live captions');
+
+  expect(document.querySelector('#stt-profile')?.textContent).toContain('Backup speech');
+  expect(document.querySelector('main.session')?.textContent).toContain('Preserve this transcript');
+  expect(button('Stop')).toBeTruthy();
+  expect(tauriSessionApi.start).toHaveBeenCalledTimes(1);
+  expect(tauriSessionApi.stop).not.toHaveBeenCalled();
+});

@@ -15,6 +15,7 @@
   type View = 'session' | 'providers';
   const views: View[] = ['session', 'providers'];
   let view = $state<View>('session');
+  let profilesRevision = $state(0);
 </script>
 
 <svelte:head><title>Parley</title></svelte:head>
@@ -27,11 +28,11 @@
 </nav>
 <!-- The session panel stays mounted so a running session keeps its channel and transcript. -->
 <div hidden={view !== 'session'}>
-  <SessionPanel settingsApi={tauriSettingsApi} sessionApi={tauriSessionApi} overlay={tauriOverlayHost} {t} {isLinux}
+  <SessionPanel settingsApi={tauriSettingsApi} sessionApi={tauriSessionApi} overlay={tauriOverlayHost} {t} {isLinux} {profilesRevision}
     onopenproviders={() => (view = 'providers')} />
 </div>
 {#if view === 'providers'}
-  <ProviderSettings api={tauriSettingsApi} {t} />
+  <ProviderSettings api={tauriSettingsApi} {t} onprofilessaved={() => profilesRevision++} />
 {/if}
 
 <style>

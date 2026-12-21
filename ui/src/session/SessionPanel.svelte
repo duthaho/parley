@@ -13,9 +13,10 @@
     overlay: OverlayHost;
     t: Translate;
     isLinux: boolean;
+    profilesRevision?: number;
     onopenproviders: () => void;
   }
-  let { settingsApi, sessionApi, overlay, t, isLinux, onopenproviders }: Props = $props();
+  let { settingsApi, sessionApi, overlay, t, isLinux, profilesRevision = 0, onopenproviders }: Props = $props();
 
   type SourceForm = { enabled: boolean; mode: 'pulse' | 'wav'; path: string };
   type ProviderKindLive = 'stt' | 'translate';
@@ -66,18 +67,53 @@
     return `${profile.name} (${endpoint ?? adapter?.display_name[t.locale] ?? profile.adapter_id})`;
   }
 
+  function selectDefaults() {
+    if (live) return;
+    if (!profileById.has(sttId)) sttId = sttProfiles[0]?.id ?? '';
+    if (!profileById.has(translateId)) translateId = translateProfiles[0]?.id ?? '';
+  }
+
   async function load() {
     loadStatus = 'loading';
     try {
       [adapters, profiles] = await Promise.all([settingsApi.adapters(), settingsApi.listProfiles()]);
-      sttId ||= sttProfiles[0]?.id ?? '';
-      translateId ||= translateProfiles[0]?.id ?? '';
+      selectDefaults();
       loadStatus = 'ready';
     } catch (error) {
       loadError = t.error(errorCode(error));
       loadStatus = 'error';
     }
   }
+
+  function consentTarget(): string {
+    return [sttId, translateId]
+      .map((id) => {
+        const profile = profileById.get(id);
+        return profile ? `${id}|${profile.adapter_id}|${String(profile.config.endpoint ?? '')}` : id;
+      })
+      .join('\n');
+  }
+
+  // Refreshes in place so a running session keeps its transcript; consent covers the destinations shown, so it lapses when they change.
+  async function refreshProfiles() {
+    if (loadStatus !== 'ready') return load();
+    const consented = consentTarget();
+    try {
+      profiles = await settingsApi.listProfiles();
+    } catch (error) {
+      actionError = t.error(errorCode(error));
+      return;
+    }
+    selectDefaults();
+    if (consentTarget() !== consented) consent = false;
+  }
+
+  let seenRevision = untrack(() => profilesRevision);
+  $effect(() => {
+    if (profilesRevision === seenRevision) return;
+    seenRevision = profilesRevision;
+    untrack(() => void refreshProfiles());
+  });
 
   // A failed live change leaves the selection on the old value; the DOM select must be put back explicitly.
   function chooseProfile(kind: ProviderKindLive, select: HTMLSelectElement) {

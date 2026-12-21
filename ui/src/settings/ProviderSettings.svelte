@@ -7,8 +7,9 @@
   interface Props {
     api: SettingsApi;
     t: Translate;
+    onprofilessaved?: () => void;
   }
-  let { api, t }: Props = $props();
+  let { api, t, onprofilessaved }: Props = $props();
 
   type TestState = { running: true } | { running: false; result: ConnectionTest | null; code: string | null };
 
@@ -57,6 +58,7 @@
     notice = message;
     delete tests[id];
     void refreshProfiles();
+    onprofilessaved?.();
   }
 
   function keyStatus(profile: ProfileView): { text: string; tone: 'ok' | 'warn' | 'muted' } {
