@@ -37,19 +37,40 @@ impl CredentialBackend for Locked {
     }
 }
 fn directory() -> std::path::PathBuf {
+    directory_at(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    )
+}
+fn directory_at(timestamp: u128) -> std::path::PathBuf {
+    // Windows can return the same clock tick to parallel tests. Never let
+    // fixtures share a database or remove another test's directory.
+    static NEXT_DIRECTORY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let sequence = NEXT_DIRECTORY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let p = std::env::current_dir()
         .unwrap()
         .join("output")
         .join(format!(
-            "history-{}-{}",
+            "history-{}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            timestamp,
+            sequence
         ));
-    std::fs::create_dir_all(&p).unwrap();
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::create_dir(&p).unwrap();
     p
+}
+#[test]
+fn fixture_directories_are_unique_when_clock_does_not_advance() {
+    let first = directory_at(0);
+    let second = directory_at(0);
+    std::fs::remove_dir_all(&first).unwrap();
+    if second != first {
+        std::fs::remove_dir_all(&second).unwrap();
+    }
+    assert_ne!(first, second);
 }
 #[test]
 fn sqlcipher_reopens_with_vault_key_and_fails_closed_on_missing_or_wrong_key() {
