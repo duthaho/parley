@@ -21,8 +21,10 @@ flushes remaining audio on `finish()`. Buffers hold at most 30 s queued plus
 5 s active audio, entirely in RAM. A full input queue reports a retryable network
 error instead of silently dropping audio. Dropping/closing a stream cancels its worker.
 
-A single language hint overrides `language` (`vi` → `vi-VN`, `en` → `en-US`).
-With no hint, or two meeting-language hints, the configured language is used.
+A single hint with a region overrides `language` (for example `ja-JP`).
+The short hints `vi` and `en` map to `vi-VN` and `en-US`. Other hints without
+a region (for example `ja`, `fr`, or `zh-Hans`) use the configured language,
+as do no hint or two meeting-language hints.
 The short-audio API cannot do bilingual language identification; the capability
 declares no LID, no vocabulary, and one usable hint. For bilingual meetings choose
 the dominant language explicitly. Unsupported languages are rejected by Azure.

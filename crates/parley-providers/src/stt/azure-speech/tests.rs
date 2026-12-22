@@ -1,6 +1,39 @@
 use super::*;
 
 #[tokio::test]
+async fn hints_without_a_region_fall_back_to_configured_locale() {
+    for (hint, expected) in [
+        ("ja", "vi-vn"),
+        ("fr", "vi-vn"),
+        ("zh-Hans", "vi-vn"),
+        ("fr-x-ab", "vi-vn"),
+        ("ja-JP", "ja-jp"),
+        ("zh-Hant-TW", "zh-hant-tw"),
+        ("es-419", "es-419"),
+    ] {
+        let (endpoint, server) =
+            fixture::server(200, json!({"RecognitionStatus":"NoMatch"}).to_string()).await;
+        let mut opts = options();
+        opts.language_hints = vec![LanguageTag::parse(hint).unwrap()];
+        let mut stream = adapter(endpoint).open_stream(opts).await.unwrap();
+        stream
+            .send(AudioFrame::new([0.5; 320]).unwrap())
+            .await
+            .unwrap();
+        stream.finish().await.unwrap();
+        assert!(stream.next_event().await.is_none());
+        assert!(
+            server
+                .await
+                .unwrap()
+                .headers
+                .contains(&format!("language={expected}&")),
+            "hint: {hint}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn bilingual_meeting_options_use_configured_locale() {
     let (endpoint, server) = fixture::server(
         200,

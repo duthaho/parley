@@ -40,6 +40,16 @@ fn output_error() -> ProviderError {
         "Invalid Azure speech response",
     )
 }
+fn has_region(tag: &str) -> bool {
+    tag.split('-')
+        .skip(1)
+        // Extension/private-use values must not be mistaken for a region.
+        .take_while(|subtag| subtag.len() > 1)
+        .any(|subtag| {
+            (subtag.len() == 2 && subtag.bytes().all(|byte| byte.is_ascii_alphabetic()))
+                || (subtag.len() == 3 && subtag.bytes().all(|byte| byte.is_ascii_digit()))
+        })
+}
 impl Azure {
     async fn recognize(
         &self,
@@ -117,8 +127,8 @@ impl SttProvider for Azure {
         let language = match hint {
             Some("vi") => LanguageTag::parse("vi-VN")?,
             Some("en") => LanguageTag::parse("en-US")?,
-            Some(tag) => LanguageTag::parse(tag)?,
-            None => self.config.language.clone(),
+            Some(tag) if has_region(tag) => LanguageTag::parse(tag)?,
+            _ => self.config.language.clone(),
         };
         let adapter = self.clone();
         segment::open(options, move |samples| {
