@@ -306,6 +306,15 @@ fn cite(lines: &[u64], ids: &HashMap<u64, &str>) -> Option<Vec<String>> {
     Some(out)
 }
 
+/// Whole-word match, so a short name like "An" does not match "and" or "plan".
+fn names(spoken: &str, owner: &str) -> bool {
+    spoken.match_indices(owner).any(|(i, _)| {
+        let before = spoken[..i].chars().next_back();
+        let after = spoken[i + owner.len()..].chars().next();
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+    })
+}
+
 pub fn parse(
     text: &str,
     langs: &[String],
@@ -343,7 +352,7 @@ pub fn parse(
             Some(ActionItem {
                 text: texts(&a.text, langs, MAX_ITEM_CHARS)?,
                 // Never show an owner nobody said: a named owner must occur in the transcript.
-                owner: owner.filter(|o| spoken.contains(&o.to_lowercase())),
+                owner: owner.filter(|o| names(spoken, &o.to_lowercase())),
                 due,
                 segment_ids: cite(&a.lines, ids)?,
             })

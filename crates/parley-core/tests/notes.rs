@@ -93,7 +93,8 @@ fn valid_reply() -> String {
         "decisions": [ { "text": { "en": "Ship the beta on Monday.", "vi": "Phát hành beta vào thứ Hai." }, "lines": [300] } ],
         "action_items": [
             { "text": { "en": "Send the release checklist.", "vi": "Gửi checklist phát hành." }, "owner": "Lan", "due": "Friday", "lines": [100, 100] },
-            { "text": { "en": "Review latency report.", "vi": "Xem báo cáo độ trễ." }, "owner": "Ghost", "due": null, "lines": [] }
+            { "text": { "en": "Review latency report.", "vi": "Xem báo cáo độ trễ." }, "owner": "Ghost", "due": null, "lines": [] },
+            { "text": { "en": "Plan the demo.", "vi": "Lên kế hoạch demo." }, "owner": "An", "due": null, "lines": [] }
         ]
     })
     .to_string()
@@ -138,6 +139,10 @@ async fn sixty_minute_meeting_notes_are_ready_within_sixty_seconds_of_session_en
     assert_eq!(
         ready.action_items[1].owner, None,
         "an owner nobody named is dropped"
+    );
+    assert_eq!(
+        ready.action_items[2].owner, None,
+        "a short name must not match inside \"and\" or \"plan\""
     );
 
     let seen = llm.seen.lock().unwrap();
