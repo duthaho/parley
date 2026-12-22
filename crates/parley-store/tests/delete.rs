@@ -87,6 +87,8 @@ fn seed(store: &HistoryStore, id: &str, marker: &str) {
                 seq,
                 start_ms: seq * 1000,
                 end_ms: seq * 1000 + 900,
+                lang_confidence: None,
+                lang_origin: Some("provider".into()),
                 lang: Some("en".into()),
                 text: format!("{marker}-original-{seq} {}", "lorem ipsum ".repeat(20)),
             })

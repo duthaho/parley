@@ -19,6 +19,22 @@ export function saveLocale(locale: Locale, storage: Pick<Storage, 'setItem'> = l
 export const localeNames: Record<Locale, string> = { vi: 'Tiếng Việt', en: 'English' };
 
 const en = {
+  nav_glossary: "Glossary",
+  glossaryTitle: "Glossary",
+  glossaryIntro: "Terms and aliases help speech recognition and translation. Leave a translation empty to preserve the original spelling. Changes apply to the next session.",
+  glossaryLoading: "Loading glossary…",
+  glossaryAdd: "Add term",
+  glossaryTerm: "Term",
+  glossaryLanguage: "Source language code (en or vi)",
+  glossaryAliases: "Aliases (one per line)",
+  glossaryEnglish: "English translation",
+  glossaryVietnamese: "Vietnamese translation",
+  glossaryNote: "Note",
+  glossaryEmpty: "No terms yet.",
+  glossaryEdit: "Edit {term}",
+  glossaryDelete: "Delete {term}",
+  glossaryRemove: "Delete",
+
   language: 'Language',
   title: 'Providers',
   intro: 'Speech-to-text, translation and assistant services use your own API keys. Keys are kept in the operating system keychain and never shown again.',
@@ -137,7 +153,7 @@ const en = {
   overlayDrag: 'Drag to move',
   nav_history: 'History',
   consentIntro: 'When you start, Parley sends meeting data to these services:',
-  consentRole_stt: 'Speech-to-text — receives meeting audio and your microphone',
+  consentRole_stt: 'Speech-to-text — receives meeting audio, your microphone and glossary terms/aliases',
   consentRole_translate: 'Translation — receives recognized text, a few earlier lines for context and matching glossary terms',
   consentRole_llm: 'Notes — receives the full transcript after the meeting',
   consentResponsibility: 'Other participants\' voices are sent too. You are responsible for telling them and getting their consent where required.',
@@ -201,6 +217,22 @@ const en = {
 export type MessageKey = keyof typeof en;
 
 const vi: Record<MessageKey, string> = {
+  nav_glossary: "Thuật ngữ",
+  glossaryTitle: "Thuật ngữ",
+  glossaryIntro: "Thuật ngữ và cách gọi khác hỗ trợ nhận giọng nói và dịch. Để trống bản dịch để giữ nguyên chính tả. Thay đổi áp dụng từ phiên tiếp theo.",
+  glossaryLoading: "Đang tải thuật ngữ…",
+  glossaryAdd: "Thêm thuật ngữ",
+  glossaryTerm: "Thuật ngữ",
+  glossaryLanguage: "Mã ngôn ngữ nguồn (en hoặc vi)",
+  glossaryAliases: "Cách gọi khác (mỗi dòng một cách)",
+  glossaryEnglish: "Bản dịch tiếng Anh",
+  glossaryVietnamese: "Bản dịch tiếng Việt",
+  glossaryNote: "Ghi chú",
+  glossaryEmpty: "Chưa có thuật ngữ.",
+  glossaryEdit: "Sửa {term}",
+  glossaryDelete: "Xóa {term}",
+  glossaryRemove: "Xóa",
+
   language: 'Ngôn ngữ',
   title: 'Nhà cung cấp',
   intro: 'Dịch vụ nhận dạng giọng nói, dịch và trợ lý dùng API key của bạn. Key được giữ trong keychain của hệ điều hành và không bao giờ hiển thị lại.',
@@ -319,7 +351,7 @@ const vi: Record<MessageKey, string> = {
   overlayDrag: 'Kéo để di chuyển',
   nav_history: 'Lịch sử',
   consentIntro: 'Khi bắt đầu, Parley gửi dữ liệu cuộc họp tới các dịch vụ sau:',
-  consentRole_stt: 'Nhận dạng giọng nói — nhận audio cuộc họp và micro của bạn',
+  consentRole_stt: 'Nhận dạng giọng nói — nhận audio cuộc họp, micro của bạn và thuật ngữ/cách gọi khác',
   consentRole_translate: 'Dịch — nhận văn bản đã nhận dạng, vài câu trước làm ngữ cảnh và thuật ngữ khớp trong glossary',
   consentRole_llm: 'Biên bản — nhận toàn bộ transcript sau cuộc họp',
   consentResponsibility: 'Giọng nói của những người khác trong cuộc họp cũng được gửi đi. Bạn chịu trách nhiệm thông báo và xin sự đồng ý của họ khi cần.',
@@ -381,6 +413,11 @@ const vi: Record<MessageKey, string> = {
 };
 
 const enErrors = {
+  GLOSSARY_INVALID: "Enter a valid term, language code, aliases and translations within the limits.",
+  GLOSSARY_DUPLICATE: "This term already exists for this source language.",
+  GLOSSARY_LIMIT: "The glossary can contain up to 500 terms.",
+  GLOSSARY_STORE_FAILED: "Could not save or load the glossary. Try again.",
+
   KEYCHAIN_UNAVAILABLE: 'No system keychain is available.',
   KEYCHAIN_LOCKED: 'The system keychain is locked or access was denied.',
   PROVIDER_SECRET_MISSING: 'The key is missing. Enter it again.',
@@ -430,6 +467,11 @@ const enErrors = {
 export type ErrorCode = keyof typeof enErrors;
 
 const viErrors: Record<ErrorCode, string> = {
+  GLOSSARY_INVALID: "Nhập thuật ngữ, mã ngôn ngữ, cách gọi khác và bản dịch hợp lệ, trong giới hạn.",
+  GLOSSARY_DUPLICATE: "Thuật ngữ đã tồn tại trong ngôn ngữ nguồn này.",
+  GLOSSARY_LIMIT: "Danh sách có thể chứa tối đa 500 thuật ngữ.",
+  GLOSSARY_STORE_FAILED: "Không lưu hoặc tải được thuật ngữ. Hãy thử lại.",
+
   KEYCHAIN_UNAVAILABLE: 'Máy không có keychain hệ thống.',
   KEYCHAIN_LOCKED: 'Keychain hệ thống đang khóa hoặc bị từ chối truy cập.',
   PROVIDER_SECRET_MISSING: 'Thiếu key. Hãy nhập lại.',

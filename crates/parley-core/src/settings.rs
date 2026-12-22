@@ -123,7 +123,7 @@ pub struct ProfileView {
 }
 
 pub struct Settings {
-    db: ProfileStore,
+    pub(crate) db: ProfileStore,
     secrets: ProfileSecrets,
 }
 impl Settings {
@@ -387,7 +387,7 @@ impl Settings {
     }
 }
 
-pub const CONSENT_VERSION: u32 = 1;
+pub const CONSENT_VERSION: u32 = 2;
 const CONSENT_SETTING: &str = "consent.acked_version";
 const MAX_CONSENTS: usize = 64;
 #[derive(Serialize)]

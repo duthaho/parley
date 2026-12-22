@@ -80,6 +80,8 @@ fn meeting(store: &HistoryStore, id: &str) {
                 seq,
                 start_ms: (seq - 1) * 5000,
                 end_ms: seq * 5000 - 200,
+                lang_confidence: None,
+                lang_origin: Some("provider".into()),
                 lang: Some(if seq % 2 == 0 { "en" } else { "vi" }.into()),
                 text,
             })

@@ -13,6 +13,9 @@ fn main() -> std::process::ExitCode {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             settings::provider_adapters,
+            settings::glossary_list,
+            settings::glossary_upsert,
+            settings::glossary_delete,
             settings::provider_profile_save,
             settings::provider_profile_get,
             settings::provider_profile_list,

@@ -2,7 +2,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { OverlaySnapshot } from '../lib/captions';
 import { translator } from '../lib/i18n';
-import type { ProfileView, SettingsApi } from '../lib/ipc';
+import type { Locale, ProfileView, SettingsApi } from '../lib/ipc';
 import type { OverlayHost } from '../lib/overlay';
 import type { ConsentStatus, SessionApi, SessionEvent, Started, StartInput } from '../lib/session';
 import SessionPanel from './SessionPanel.svelte';
@@ -99,7 +99,7 @@ async function settle() {
 
 async function render(opts: {
   settings?: SettingsApi; session?: SessionApi; overlay?: OverlayHost; isLinux?: boolean;
-  onopenproviders?: () => void; onopensession?: (id: string) => void;
+  onopenproviders?: () => void; onopensession?: (id: string) => void; locale?: Locale;
 } = {}) {
   component = mount(SessionPanel, {
     target: document.body,
@@ -107,7 +107,7 @@ async function render(opts: {
       settingsApi: opts.settings ?? settingsApi(),
       sessionApi: opts.session ?? sessionApi().api,
       overlay: opts.overlay ?? overlayHost().host,
-      t: translator('en'),
+      t: translator(opts.locale ?? 'en'),
       isLinux: opts.isLinux ?? true,
       onopenproviders: opts.onopenproviders ?? (() => undefined),
       onopensession: opts.onopensession ?? (() => undefined),
@@ -154,6 +154,32 @@ async function startSession() {
 }
 
 describe('SessionPanel', () => {
+  for (const [locale, sttFields, translationFields, notesFields, responsibility] of [
+    ['en', ['audio', 'glossary', 'aliases'], ['text', 'context', 'glossary'], ['full transcript', 'after the meeting'], 'Other participants'],
+    ['vi', ['audio', 'thuật ngữ', 'cách gọi khác'], ['văn bản', 'ngữ cảnh', 'thuật ngữ'], ['toàn bộ transcript', 'sau cuộc họp'], 'những người khác'],
+  ] as const) {
+    it(`discloses glossary, context and notes transmission in the ${locale} consent`, async () => {
+      const { api } = sessionApi();
+      await render({ locale, session: api });
+      choose(document.querySelector<HTMLSelectElement>('#llm-profile')!, 'llm1');
+      await settle();
+      const consent = document.querySelector('.consent')!;
+      const rows = [...consent.querySelectorAll('.destinations li')].map((row) => row.textContent!.toLowerCase());
+      const speech = rows.find((s) => s.includes('wss://stt.example.com'))!;
+      const translation = rows.find((s) => s.includes('https://llm.example.com/v1'))!;
+      const notes = rows.find((s) => s.includes('https://notes.example.com/v1'))!;
+      expect(speech).toBeDefined();
+      expect(translation).toBeDefined();
+      expect(notes).toBeDefined();
+      for (const field of sttFields) expect(speech).toContain(field);
+      for (const field of translationFields) expect(translation).toContain(field);
+      for (const field of notesFields) expect(notes).toContain(field);
+      expect(consent.textContent).toContain(responsibility);
+      expect(consent.querySelector('button')!.textContent).toBe(translator(locale)('consentAck'));
+      expect(api.start).not.toHaveBeenCalled();
+    });
+  }
+
   it('sends the user to provider settings when a required profile kind is missing', async () => {
     const onopenproviders = vi.fn();
     await render({ settings: settingsApi([defaultProfiles[0]]), onopenproviders });

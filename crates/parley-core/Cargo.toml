@@ -16,6 +16,7 @@ tokio.workspace = true
 zeroize = { version = "1.8", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
 url = "2"
+lingua = { version = "1.8", default-features = false, features = ["english", "vietnamese"] }
 [dev-dependencies]
 hound = "3.5"
 rusqlite = { version = "0.44", features = ["bundled-sqlcipher-vendored-openssl"] }

@@ -30,3 +30,6 @@ pub fn log_metadata(event: MetadataEvent) {
     };
     eprintln!("event={event}");
 }
+
+pub mod glossary;
+pub mod language;

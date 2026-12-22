@@ -109,6 +109,7 @@ pub struct SessionConfig {
     pub meeting_langs: Vec<LanguageTag>,
     pub output_lang: LanguageTag,
     pub consent_acked: bool,
+    pub glossary: Vec<crate::glossary::GlossaryTerm>,
 }
 pub struct ProviderSelection {
     pub prepared: PreparedProvider,
@@ -148,23 +149,27 @@ impl SessionHandle {
         rx.await.map_err(|_| err("SESSION_NOT_FOUND"))?
     }
 }
-fn options(source: AudioSource, langs: &[LanguageTag]) -> SttStreamOptions {
+fn options(source: AudioSource, langs: &[LanguageTag], vocabulary: &[String]) -> SttStreamOptions {
     SttStreamOptions {
         source,
         sample_rate_hz: 16000,
         language_hints: langs.to_vec(),
-        vocabulary: vec![],
+        vocabulary: vocabulary.to_vec(),
     }
 }
 async fn open(
     provider: &dyn SttProvider,
     source: AudioSource,
     langs: &[LanguageTag],
+    vocabulary: &[String],
 ) -> Result<Box<dyn SttStream>, SessionError> {
-    tokio::time::timeout(IO_TIMEOUT, provider.open_stream(options(source, langs)))
-        .await
-        .map_err(|_| err("PROVIDER_TIMEOUT"))?
-        .map_err(|e| err(e.code()))
+    tokio::time::timeout(
+        IO_TIMEOUT,
+        provider.open_stream(options(source, langs, vocabulary)),
+    )
+    .await
+    .map_err(|_| err("PROVIDER_TIMEOUT"))?
+    .map_err(|e| err(e.code()))
 }
 fn millis() -> u64 {
     SystemTime::now()
@@ -203,10 +208,27 @@ pub async fn start(
     let ProviderInstance::Translate(translator) = translate.prepared.instance else {
         return Err(err("PROVIDER_CONFIG_INVALID"));
     };
+    if config.glossary.len() > 500
+        || config
+            .glossary
+            .iter()
+            .any(|t| crate::glossary::validate(t).is_err())
+    {
+        return Err(err("GLOSSARY_INVALID"));
+    }
+    let vocabulary = crate::glossary::vocabulary(&config.glossary);
+    let language_id = crate::language::LanguageId::new(&config.meeting_langs);
+    let language_support = stt_provider.capabilities().language_id;
     let stt_provider: Arc<dyn SttProvider> = Arc::from(stt_provider);
     let mut ready = Vec::new();
     for source in sources {
-        let stream = open(stt_provider.as_ref(), source.source, &config.meeting_langs).await?;
+        let stream = open(
+            stt_provider.as_ref(),
+            source.source,
+            &config.meeting_langs,
+            &vocabulary,
+        )
+        .await?;
         let vad = SileroVad::new().map_err(|e| err(e.0))?;
         ready.push((source, stream, vad));
     }
@@ -241,6 +263,7 @@ pub async fn start(
             vad,
             stt_provider.clone(),
             config.meeting_langs.clone(),
+            vocabulary.clone(),
             control_rx,
             input_tx.clone(),
             start,
@@ -260,6 +283,10 @@ pub async fn start(
         id: id.clone(),
         target: config.output_lang,
         langs: config.meeting_langs,
+        glossary: config.glossary,
+        vocabulary,
+        language_id,
+        language_support,
         store,
         sink,
         commands,
@@ -305,6 +332,10 @@ struct Actor {
     id: String,
     target: LanguageTag,
     langs: Vec<LanguageTag>,
+    glossary: Vec<crate::glossary::GlossaryTerm>,
+    vocabulary: Vec<String>,
+    language_id: crate::language::LanguageId,
+    language_support: LanguageIdSupport,
     store: HistoryStore,
     sink: EventSink,
     commands: mpsc::Receiver<Command>,
@@ -454,11 +485,21 @@ impl Actor {
                 start_ms,
                 end_ms,
                 language,
+                language_confidence,
+                tokens,
                 ..
             } => {
                 if text.trim().is_empty() || text.len() > 32768 || end_ms < start_ms {
                     return Err(err("PROVIDER_ERROR"));
                 }
+                let identified = self.language_id.identify(
+                    &text,
+                    &self.language_support,
+                    language,
+                    language_confidence,
+                    tokens.as_deref(),
+                );
+                let language = identified.language;
                 self.seq += 1;
                 let segment = Segment {
                     id: uuid::Uuid::new_v4().to_string(),
@@ -468,6 +509,8 @@ impl Actor {
                     start_ms: offset.saturating_add(start_ms),
                     end_ms: offset.saturating_add(end_ms),
                     lang: language.as_ref().map(|l| l.as_str().into()),
+                    lang_confidence: identified.confidence,
+                    lang_origin: identified.origin,
                     text,
                 };
                 self.store.append(&segment)?;
@@ -477,7 +520,10 @@ impl Actor {
                     segment: segment.clone(),
                 });
                 let lang = self.target.as_str().to_owned();
-                if language.as_ref() == Some(&self.target) {
+                if language
+                    .as_ref()
+                    .is_some_and(|l| crate::language::same_language(l, &self.target))
+                {
                     self.store.translation(
                         &segment.id,
                         &lang,
@@ -502,7 +548,7 @@ impl Actor {
                 } else {
                     let request = TranslateRequest {
                         text: segment.text.clone(),
-                        source: language,
+                        source: language.clone(),
                         target: self.target.clone(),
                         context: self
                             .context
@@ -512,7 +558,14 @@ impl Actor {
                                 source: l.source,
                             })
                             .collect(),
-                        glossary: vec![],
+                        glossary: if matches!(
+                            self.translator.capabilities().glossary,
+                            GlossarySupport::None
+                        ) {
+                            vec![]
+                        } else {
+                            crate::glossary::matched(&self.glossary, &segment.text, &self.target)
+                        },
                     };
                     let provider = self.translator.clone();
                     let id = segment.id.clone();
@@ -614,12 +667,11 @@ impl Actor {
                     return Err(err("CAPTURE_DEVICE_UNAVAILABLE"));
                 }
                 let provider: Arc<dyn SttProvider> = Arc::from(provider);
-                let ready = futures_util::future::try_join_all(
-                    self.controls
-                        .iter()
-                        .map(|(source, _)| open(provider.as_ref(), *source, &self.langs)),
-                )
-                .await?;
+                let ready =
+                    futures_util::future::try_join_all(self.controls.iter().map(|(source, _)| {
+                        open(provider.as_ref(), *source, &self.langs, &self.vocabulary)
+                    }))
+                    .await?;
                 let mut permits = Vec::new();
                 for (_, tx) in &self.controls {
                     permits.push(
@@ -631,6 +683,7 @@ impl Actor {
                 }
                 self.store
                     .provider(&self.id, "stt", &s.adapter_id, &s.profile_id, at)?;
+                self.language_support = provider.capabilities().language_id;
                 self.generation += 1;
                 self.seen.clear();
                 for (((source, _), stream), permit) in self.controls.iter().zip(ready).zip(permits)
@@ -681,6 +734,7 @@ async fn source_worker(
     mut vad: SileroVad,
     mut provider: Arc<dyn SttProvider>,
     langs: Vec<LanguageTag>,
+    vocabulary: Vec<String>,
     mut controls: mpsc::Receiver<SourceControl>,
     tx: mpsc::Sender<Input>,
     start: Instant,
@@ -771,7 +825,7 @@ async fn source_worker(
                 }
             },
             _=tokio::time::sleep_until(retry_deadline), if retry_at.is_some()=>{
-                match open(provider.as_ref(),source_id,&langs).await {
+                match open(provider.as_ref(),source_id,&langs,&vocabulary).await {
                     Ok(new)=>{
                         // Reconnects get a distinct utterance namespace too.
                         generation=generation.wrapping_add(1<<32);offset=frames*20;stream=Some(new);retry_at=None;

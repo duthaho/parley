@@ -181,6 +181,7 @@ fn config() -> SessionConfig {
         meeting_langs: vec![LanguageTag::parse("en").unwrap()],
         output_lang: LanguageTag::parse("vi").unwrap(),
         consent_acked: true,
+        glossary: vec![],
     }
 }
 
@@ -464,6 +465,214 @@ async fn consent_required_before_any_stream_or_capture_task_starts() {
     assert_eq!(result.err().unwrap().code, "CONSENT_REQUIRED");
     assert!(opened.lock().unwrap().is_empty());
     assert_eq!(frames.load(Ordering::Relaxed), 0);
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
+struct GlossarySpeech {
+    inner: Speech,
+    vocabulary: Arc<Mutex<Vec<Vec<String>>>>,
+}
+#[async_trait]
+impl SttProvider for GlossarySpeech {
+    fn capabilities(&self) -> SttCapabilities {
+        let mut c = self.inner.capabilities();
+        c.language_id = LanguageIdSupport::None;
+        c.custom_vocabulary = VocabularySupport::Boost { max_terms: 500 };
+        c
+    }
+    async fn open_stream(
+        &self,
+        opts: SttStreamOptions,
+    ) -> Result<Box<dyn SttStream>, ProviderError> {
+        self.vocabulary
+            .lock()
+            .unwrap()
+            .push(opts.vocabulary.clone());
+        self.inner.open_stream(opts).await
+    }
+    async fn health_check(&self) -> Result<(), ProviderError> {
+        Ok(())
+    }
+}
+struct GlossaryTranslation {
+    supports_glossary: bool,
+    requests: Arc<Mutex<Vec<TranslateRequest>>>,
+}
+#[async_trait]
+impl Translator for GlossaryTranslation {
+    fn capabilities(&self) -> TranslateCapabilities {
+        TranslateCapabilities {
+            streaming: false,
+            glossary: if self.supports_glossary {
+                GlossarySupport::Prompt
+            } else {
+                GlossarySupport::None
+            },
+            context: true,
+            languages: LanguageSet::Any,
+        }
+    }
+    async fn translate(&self, req: TranslateRequest) -> Result<TranslateStream, ProviderError> {
+        let result = req
+            .glossary
+            .iter()
+            .map(|t| t.translation.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.requests.lock().unwrap().push(req);
+        Ok(Box::pin(futures_util::stream::once(async move {
+            Ok(TranslateChunk::Done { text: result })
+        })))
+    }
+    async fn health_check(&self) -> Result<(), ProviderError> {
+        Ok(())
+    }
+}
+#[tokio::test]
+async fn wav_pipeline_glossary_both_directions_fallback_and_same_language_skip() {
+    use parley_core::glossary::GlossaryTerm;
+    let file = fixture();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let output = events.clone();
+    let opened = Opened::default();
+    let vocabulary = Arc::new(Mutex::new(Vec::new()));
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let mut configuration = config();
+    configuration.meeting_langs = vec![
+        LanguageTag::parse("vi").unwrap(),
+        LanguageTag::parse("en").unwrap(),
+    ];
+    configuration.glossary = vec![
+        GlossaryTerm {
+            id: String::new(),
+            term: "release".into(),
+            term_lang: "en".into(),
+            aliases: vec!["shipping".into()],
+            translations: [("vi".into(), "phát hành".into())].into(),
+            note: None,
+        },
+        GlossaryTerm {
+            id: String::new(),
+            term: "phát hành".into(),
+            term_lang: "vi".into(),
+            aliases: vec![],
+            translations: [("en".into(), "release".into())].into(),
+            note: None,
+        },
+        GlossaryTerm {
+            id: String::new(),
+            term: "unrelated".into(),
+            term_lang: "en".into(),
+            aliases: vec![],
+            translations: Default::default(),
+            note: None,
+        },
+    ];
+    let handle = start(
+        configuration,
+        vec![Source {
+            source: AudioSource::Remote,
+            capture: Capture::wav(&file).unwrap(),
+        }],
+        select(ProviderInstance::Stt(Box::new(GlossarySpeech {
+            inner: Speech {
+                opened: opened.clone(),
+                frames: Arc::new(AtomicUsize::new(0)),
+                fail_health: false,
+            },
+            vocabulary: vocabulary.clone(),
+        }))),
+        select(ProviderInstance::Translate(Box::new(GlossaryTranslation {
+            supports_glossary: true,
+            requests: requests.clone(),
+        }))),
+        HistoryStore::ephemeral("KEYCHAIN_UNAVAILABLE").unwrap(),
+        Arc::new(move |e| {
+            output.lock().unwrap().push(e);
+            true
+        }),
+    )
+    .await
+    .unwrap();
+    let sender = opened.lock().unwrap()[0].clone();
+    for (id, text) in [
+        (0, "We are shipping the release tomorrow morning."),
+        (1, "Chúng tôi sẽ phát hành phiên bản mới vào ngày mai."),
+    ] {
+        let mut event = final_event(id, text);
+        if let SttEvent::Final { language, .. } = &mut event {
+            *language = None;
+        }
+        sender.send(Ok(event)).await.unwrap();
+    }
+    wait(&events, |e| {
+        e.iter()
+            .filter(|e| matches!(e, Event::Translation { .. }))
+            .count()
+            == 2
+    })
+    .await;
+    assert_eq!(requests.lock().unwrap().len(), 1); // VI segment skips translation
+    handle
+        .set_output_lang(LanguageTag::parse("en").unwrap())
+        .await
+        .unwrap();
+    let mut event = final_event(2, "Chúng tôi sẽ phát hành phiên bản mới vào ngày mai.");
+    if let SttEvent::Final { language, .. } = &mut event {
+        *language = None;
+    }
+    sender.send(Ok(event)).await.unwrap();
+    wait(&events, |e| {
+        e.iter()
+            .filter(|e| matches!(e, Event::Translation { .. }))
+            .count()
+            == 3
+    })
+    .await;
+    handle
+        .set_output_lang(LanguageTag::parse("vi").unwrap())
+        .await
+        .unwrap();
+    handle
+        .switch_provider(select(ProviderInstance::Translate(Box::new(
+            GlossaryTranslation {
+                supports_glossary: false,
+                requests: requests.clone(),
+            },
+        ))))
+        .await
+        .unwrap();
+    let mut event = final_event(3, "We are shipping the release tomorrow morning.");
+    if let SttEvent::Final { language, .. } = &mut event {
+        *language = None;
+    }
+    sender.send(Ok(event)).await.unwrap();
+    wait(&events, |e| {
+        e.iter()
+            .filter(|e| matches!(e, Event::Translation { .. }))
+            .count()
+            == 4
+    })
+    .await;
+    handle.stop().await.unwrap();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[2].glossary.is_empty());
+    assert_eq!(requests[0].glossary.len(), 1);
+    assert_eq!(requests[0].glossary[0].translation, "phát hành");
+    assert_eq!(requests[1].glossary.len(), 1);
+    assert_eq!(requests[1].glossary[0].translation, "release");
+    let vocabulary = vocabulary.lock().unwrap();
+    assert!(vocabulary[0].iter().any(|t| t == "shipping"));
+    assert!(vocabulary[0].iter().any(|t| t == "release"));
+    let events = events.lock().unwrap();
+    assert!(events.iter().any(|e|matches!(e,Event::Translation{text,same_language:true,..} if text.starts_with("Chúng tôi"))));
+    for event in events.iter() {
+        if let Event::Final { segment, .. } = event {
+            assert_eq!(segment.lang_origin.as_deref(), Some("fallback"));
+            assert!(segment.lang_confidence.is_some());
+        }
+    }
     std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
 

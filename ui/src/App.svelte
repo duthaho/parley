@@ -7,6 +7,8 @@
   import { tauriOverlayHost } from './lib/overlay';
   import { tauriSessionApi, type SessionApi } from './lib/session';
   import SessionPanel from './session/SessionPanel.svelte';
+  import GlossaryEditor from './glossary/GlossaryEditor.svelte';
+  import { tauriGlossaryApi } from './lib/glossary';
   import ProviderSettings from './settings/ProviderSettings.svelte';
 
   interface Props {
@@ -30,8 +32,8 @@
   }
 
   // Providers stays last: the layout harness opens it as the last tab.
-  type View = 'session' | 'history' | 'providers';
-  const views: View[] = ['session', 'history', 'providers'];
+  type View = 'session' | 'history' | 'glossary' | 'providers';
+  const views: View[] = ['session', 'history', 'glossary', 'providers'];
   let view = $state<View>('session');
   let profilesRevision = $state(0);
   let historySession = $state<string | null>(null);
@@ -67,6 +69,9 @@
     <HistoryPanel {historyApi} settingsApi={api} consentApi={sessionApi} {t} sessionId={historySession}
       onopenproviders={() => show('providers')} />
   {/key}
+{/if}
+{#if view === 'glossary'}
+  <GlossaryEditor api={tauriGlossaryApi} {t} />
 {/if}
 <!-- The session panel stays mounted so a running session keeps its channel and transcript. -->
 <div hidden={view !== 'session'}>
