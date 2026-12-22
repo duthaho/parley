@@ -608,8 +608,8 @@ fn model_store() -> ModelStore {
 }
 
 #[cfg(unix)]
-#[test]
-fn preparing_provider_tightens_existing_model_namespace() {
+#[tokio::test]
+async fn first_model_open_tightens_existing_model_namespace() {
     use std::os::unix::fs::PermissionsExt;
     let root = std::env::current_dir()
         .unwrap()
@@ -618,10 +618,26 @@ fn preparing_provider_tightens_existing_model_namespace() {
     std::fs::create_dir_all(&root).unwrap();
     let mut settings = Settings::open(&root.join("config.db"), Box::new(Fake::default())).unwrap();
     let namespace = root.join("models/settings-test");
-    std::fs::create_dir(&namespace).unwrap();
+    std::fs::create_dir_all(&namespace).unwrap();
     std::fs::set_permissions(&namespace, std::fs::Permissions::from_mode(0o755)).unwrap();
     let id = settings.save(input("ok")).unwrap().id;
     settings.prepare(&id).unwrap();
+    assert_eq!(
+        std::fs::metadata(&namespace).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    static SPEC: ModelSpec = ModelSpec {
+        id: "tiny",
+        size: 4,
+        sha256: [0; 32],
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/0123456789abcdef0123456789abcdef01234567/tiny.bin",
+    };
+    let models = settings.models().for_adapter("settings-test").unwrap();
+    assert_eq!(models.state(&SPEC), ModelState::Absent);
+    assert_eq!(
+        models.open(&SPEC).await.err().unwrap().code(),
+        "PROVIDER_CONFIG_INVALID"
+    );
     assert_eq!(
         std::fs::metadata(&namespace).unwrap().permissions().mode() & 0o777,
         0o700
@@ -630,36 +646,53 @@ fn preparing_provider_tightens_existing_model_namespace() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-#[cfg(windows)]
-#[test]
-fn windows_model_directory_acl_has_only_current_user() {
-    // Exercise the actual ACL script separately from the redacted provider error
-    // boundary, so a failing platform operation has a useful regression signal.
+#[tokio::test]
+async fn cloud_prepare_survives_model_directory_security_failure() {
     let root = std::env::current_dir()
         .unwrap()
         .join("output")
         .join(uuid::Uuid::new_v4().to_string());
     std::fs::create_dir_all(&root).unwrap();
-    let script = concat!(
-        include_str!("../../parley-provider-api/src/models/windows-acl.ps1"),
-        "\n",
-        "$actual=[System.IO.Directory]::GetAccessControl($env:PARLEY_MODEL_DIRECTORY); if (!$actual.AreAccessRulesProtected -or $actual.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]).Count -ne 1 -or $actual.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])[0].IdentityReference.Value -ne $sid.Value) { throw 'Model directory ACL is not private' }"
-    );
-    let output = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .env("PARLEY_MODEL_DIRECTORY", &root)
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr)
-        .replace(root.to_string_lossy().as_ref(), "<model-directory>");
-    let stderr = if let Ok(profile) = std::env::var("USERPROFILE") {
-        stderr.replace(&profile, "<user-profile>")
-    } else {
-        stderr
+    // Deterministically prevent directory/ACL initialization on every OS,
+    // including privileged runners. This must not affect a cloud profile.
+    std::fs::write(root.join("models"), b"unavailable-model-directory").unwrap();
+    let mut settings = Settings::open(&root.join("config.db"), Box::new(Fake::default())).unwrap();
+    let id = settings.save(input("ok")).unwrap().id;
+    assert!(settings.prepare(&id).unwrap().test().await.ok);
+    static SPEC: ModelSpec = ModelSpec {
+        id: "tiny",
+        size: 4,
+        sha256: [0; 32],
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/0123456789abcdef0123456789abcdef01234567/tiny.bin",
     };
-    assert!(
-        output.status.success(),
-        "Windows ACL script failed: {stderr}"
+    let local = settings.models().for_adapter("whisper-local").unwrap();
+    assert_eq!(
+        local.open(&SPEC).await.err().unwrap().code(),
+        "PROVIDER_ERROR"
     );
+    assert!(matches!(
+        local.ensure(&SPEC).unwrap(),
+        ModelState::Downloading { .. }
+    ));
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while matches!(local.state(&SPEC), ModelState::Downloading { .. }) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        local.state(&SPEC),
+        ModelState::Failed {
+            code: "PROVIDER_ERROR"
+        }
+    );
+    assert!(settings.prepare(&id).unwrap().test().await.ok);
+    settings.models().cancel_all().await.unwrap();
+    assert_eq!(
+        std::fs::read(root.join("models")).unwrap(),
+        b"unavailable-model-directory"
+    );
+    drop(settings);
     std::fs::remove_dir_all(root).unwrap();
 }

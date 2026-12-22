@@ -104,9 +104,16 @@ fn redirect_url(url: &Url) -> Result<(), ProviderError> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ModelState {
+    /// Not yet requested or verified by this store; querying state performs no I/O.
+    Absent,
     Ready,
-    Downloading { bytes_done: u64, bytes_total: u64 },
-    Failed { code: &'static str },
+    Downloading {
+        bytes_done: u64,
+        bytes_total: u64,
+    },
+    Failed {
+        code: &'static str,
+    },
 }
 pub struct VerifiedModel {
     path: PathBuf,
@@ -137,10 +144,13 @@ pub struct ModelStore {
     adapter: String,
 }
 impl ModelStore {
-    /// Core supplies `<app_data_dir>/models`. No adapter-supplied write path.
+    /// Core supplies `<app_data_dir>/models`. No filesystem or ACL work occurs
+    /// until a model is opened or its background preparation starts.
     pub fn new(root: impl Into<PathBuf>) -> Result<Self, ProviderError> {
         let root = root.into();
-        private_directory(&root)?;
+        if root.as_os_str().is_empty() {
+            return Err(invalid());
+        }
         Ok(Self {
             shared: Arc::new(Shared {
                 root,
@@ -156,7 +166,6 @@ impl ModelStore {
         if !valid_id(adapter) {
             return Err(invalid());
         }
-        private_directory(&self.shared.root.join(adapter))?;
         Ok(Self {
             shared: self.shared.clone(),
             adapter: adapter.to_owned(),
@@ -254,9 +263,7 @@ impl ModelStore {
                     }
                 })
             })
-            .unwrap_or(ModelState::Failed {
-                code: "PROVIDER_MODEL_DOWNLOADING",
-            })
+            .unwrap_or(ModelState::Absent)
     }
     /// Hash on every call. Deletion failure never permits loading a bad model.
     pub async fn open(&self, spec: &'static ModelSpec) -> Result<VerifiedModel, ProviderError> {
@@ -270,6 +277,7 @@ impl ModelStore {
                 return Err(invalid());
             }
         }
+        self.initialize_directory()?;
         let path = self.path(spec);
         let result = verify(&path, spec).await;
         if let Err(error) = result {
@@ -319,7 +327,14 @@ impl ModelStore {
         .await
         .map_err(|_| timeout_error())
     }
+    fn initialize_directory(&self) -> Result<(), ProviderError> {
+        // Model I/O reasserts private permissions, including existing directories.
+        // Construction, scoping and state queries never reach this boundary.
+        private_directory(&self.shared.root)?;
+        private_directory(&self.directory())
+    }
     async fn prepare(&self, spec: &'static ModelSpec) -> Result<(), ProviderError> {
+        self.initialize_directory()?;
         // Only this model's stale parts; no active same-model task can coexist.
         for item in std::fs::read_dir(self.directory()).map_err(|_| io_error())? {
             let item = item.map_err(|_| io_error())?;
@@ -527,7 +542,7 @@ fn io_error() -> ProviderError {
         "Model storage operation failed",
     )
 }
-/// Core uses this also for existing namespaces. Symlinks are rejected.
+/// Create or tighten a model directory. Symlinks are rejected.
 pub fn private_directory(path: &Path) -> Result<(), ProviderError> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
@@ -550,29 +565,14 @@ pub fn private_directory(path: &Path) -> Result<(), ProviderError> {
             .map_err(|_| io_error())?;
     }
     #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // Build a fresh DACL with inheritance disabled and only the current SID.
-        // Passing the path in the child environment avoids script interpolation.
-        let status = std::process::Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                include_str!("models/windows-acl.ps1"),
-            ])
-            .creation_flags(0x08000000) // CREATE_NO_WINDOW for the desktop process
-            .env("PARLEY_MODEL_DIRECTORY", path)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map_err(|_| io_error())?;
-        if !status.success() {
-            return Err(io_error());
-        }
-    }
+    windows_acl::protect(path)?;
     Ok(())
 }
+
+// FFI is restricted to this module; the rest of this crate denies unsafe code.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod windows_acl;
 
 #[cfg(test)]
 mod tests;

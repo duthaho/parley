@@ -29,6 +29,7 @@ impl Fixture {
             .unwrap()
             .for_adapter("whisper-local")
             .unwrap();
+        store.initialize_directory().unwrap();
         Self { root, store }
     }
     fn endpoint(&mut self, url: Url) {
@@ -386,7 +387,7 @@ fn existing_directory_permissions_are_tightened() {
     let f = Fixture::new();
     let dir = f.store.directory();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-    f.store.for_adapter("whisper-local").unwrap();
+    private_directory(&dir).unwrap();
     assert_eq!(
         std::fs::metadata(dir).unwrap().permissions().mode() & 0o777,
         0o700
@@ -495,4 +496,37 @@ async fn failed_attempts_are_shared_until_cooldown_expires() {
     f.store.cancel_all().await.unwrap();
     server.abort();
     let _ = server.await;
+}
+
+#[tokio::test]
+async fn construction_scoping_and_state_are_lazy_until_first_model_use() {
+    let root = std::env::current_dir()
+        .unwrap()
+        .join("output")
+        .join(uuid::Uuid::new_v4().to_string());
+    let manager = ModelStore::new(&root).unwrap();
+    let store = manager.for_adapter("whisper-local").unwrap();
+    let spec = spec(b"test");
+    assert_eq!(store.state(spec), ModelState::Absent);
+    assert!(!root.exists());
+    assert_eq!(
+        store.open(spec).await.err().unwrap().code(),
+        "PROVIDER_CONFIG_INVALID"
+    );
+    assert!(store.directory().is_dir());
+    let cloud = manager.for_adapter("cloud-provider").unwrap();
+    assert_eq!(cloud.state(spec), ModelState::Absent);
+    assert!(!root.join("cloud-provider").exists());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn native_acl_is_protected_and_grants_only_current_user() {
+    let f = Fixture::new();
+    windows_acl::assert_private(&f.root);
+    windows_acl::assert_private(&f.store.directory());
+    // Reapplying to an existing namespace preserves the same private DACL.
+    f.store.initialize_directory().unwrap();
+    windows_acl::assert_private(&f.store.directory());
 }
