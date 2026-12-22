@@ -1,17 +1,21 @@
 <script lang="ts">
+  import HistoryPanel from './history/HistoryPanel.svelte';
+  import { tauriHistoryApi, type HistoryApi } from './lib/history';
   import { initialLocale, localeNames, locales, saveLocale, translator } from './lib/i18n';
   import { tauriSettingsApi } from './lib/ipc';
   import type { Locale, SettingsApi } from './lib/ipc';
   import { tauriOverlayHost } from './lib/overlay';
-  import { tauriSessionApi } from './lib/session';
+  import { tauriSessionApi, type SessionApi } from './lib/session';
   import SessionPanel from './session/SessionPanel.svelte';
   import ProviderSettings from './settings/ProviderSettings.svelte';
 
   interface Props {
     api?: SettingsApi;
+    sessionApi?: SessionApi;
+    historyApi?: HistoryApi;
     isLinux?: boolean;
   }
-  let { api = tauriSettingsApi, isLinux = false }: Props = $props();
+  let { api = tauriSettingsApi, sessionApi = tauriSessionApi, historyApi = tauriHistoryApi, isLinux = false }: Props = $props();
 
   let locale = $state<Locale>(initialLocale());
   const t = $derived(translator(locale));
@@ -25,17 +29,26 @@
     saveLocale(next);
   }
 
-  type View = 'session' | 'providers';
-  const views: View[] = ['session', 'providers'];
+  // Providers stays last: the layout harness opens it as the last tab.
+  type View = 'session' | 'history' | 'providers';
+  const views: View[] = ['session', 'history', 'providers'];
   let view = $state<View>('session');
   let profilesRevision = $state(0);
+  let historySession = $state<string | null>(null);
+  let historyVisit = $state(0);
+
+  function show(next: View, sessionId: string | null = null) {
+    historySession = sessionId;
+    if (next === 'history') historyVisit++;
+    view = next;
+  }
 </script>
 
 <svelte:head><title>Parley</title></svelte:head>
 <div class="topbar">
   <nav aria-label="Parley">
     {#each views as v (v)}
-      <button type="button" class:current={view === v} aria-current={view === v ? 'page' : undefined} onclick={() => (view = v)}>
+      <button type="button" class:current={view === v} aria-current={view === v ? 'page' : undefined} onclick={() => show(v)}>
         {t(`nav_${v}`)}
       </button>
     {/each}
@@ -49,11 +62,16 @@
 </div>
 {#if view === 'providers'}
   <ProviderSettings {api} {t} onprofilessaved={() => profilesRevision++} />
+{:else if view === 'history'}
+  {#key historyVisit}
+    <HistoryPanel {historyApi} settingsApi={api} consentApi={sessionApi} {t} sessionId={historySession}
+      onopenproviders={() => show('providers')} />
+  {/key}
 {/if}
 <!-- The session panel stays mounted so a running session keeps its channel and transcript. -->
 <div hidden={view !== 'session'}>
-  <SessionPanel settingsApi={api} sessionApi={tauriSessionApi} overlay={tauriOverlayHost} {t} {isLinux} {profilesRevision}
-    onopenproviders={() => (view = 'providers')} />
+  <SessionPanel settingsApi={api} {sessionApi} overlay={tauriOverlayHost} {t} {isLinux} {profilesRevision}
+    onopenproviders={() => show('providers')} onopensession={(id) => show('history', id)} />
 </div>
 
 <style>

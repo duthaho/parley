@@ -4,10 +4,10 @@ import type { OverlaySnapshot } from '../lib/captions';
 import { translator } from '../lib/i18n';
 import type { ProfileView, SettingsApi } from '../lib/ipc';
 import type { OverlayHost } from '../lib/overlay';
-import type { SessionApi, SessionEvent, Started, StartInput } from '../lib/session';
+import type { ConsentStatus, SessionApi, SessionEvent, Started, StartInput } from '../lib/session';
 import SessionPanel from './SessionPanel.svelte';
 
-function profile(id: string, kind: 'stt' | 'translate', name: string, endpoint: string): ProfileView {
+function profile(id: string, kind: 'stt' | 'translate' | 'llm', name: string, endpoint: string): ProfileView {
   return {
     id, adapter_id: kind === 'stt' ? 'soniox' : 'openai-compatible', kind, name, config: { endpoint },
     allow_insecure_network: false, has_secret: true, secret_error: null,
@@ -18,7 +18,30 @@ const defaultProfiles = [
   profile('stt1', 'stt', 'Soniox work', 'wss://stt.example.com'),
   profile('stt2', 'stt', 'Soniox backup', 'wss://backup.example.com'),
   profile('tr1', 'translate', 'Mini model', 'https://llm.example.com/v1'),
+  profile('llm1', 'llm', 'Notes model', 'https://notes.example.com/v1'),
 ];
+
+// Mirrors core: an ack covers each named profile; a profile not yet acked needs a new ack.
+function consentFor(profiles: ProfileView[], acked: Set<string>) {
+  const status = (ids: string[]): ConsentStatus => ({
+    version: 1,
+    acked: ids.every((id) => acked.has(id)),
+    providers: ids.map((id) => {
+      const p = profiles.find((x) => x.id === id)!;
+      return {
+        kind: p.kind, profile_id: id, name: p.name, adapter_id: p.adapter_id,
+        adapter_name: { en: p.adapter_id, vi: p.adapter_id }, endpoint: String(p.config.endpoint), locality: 'cloud' as const,
+      };
+    }),
+  });
+  return {
+    consentStatus: vi.fn(async (ids: string[]) => status(ids)),
+    consentAck: vi.fn(async (_version: number, ids: string[]) => {
+      ids.forEach((id) => acked.add(id));
+      return status(ids);
+    }),
+  };
+}
 
 function settingsApi(profiles: ProfileView[] = defaultProfiles): SettingsApi {
   return {
@@ -29,9 +52,10 @@ function settingsApi(profiles: ProfileView[] = defaultProfiles): SettingsApi {
   };
 }
 
-function sessionApi(started: Partial<Started> = {}) {
+function sessionApi(started: Partial<Started> = {}, acked = new Set<string>()) {
   let emit: (event: SessionEvent) => void = () => undefined;
   const api = {
+    ...consentFor(defaultProfiles, acked),
     start: vi.fn(async (_input: StartInput, onEvent: (event: SessionEvent) => void) => {
       emit = onEvent;
       return { session_id: 'sess', history: 'persistent', history_reason: null, ...started } as Started;
@@ -73,7 +97,10 @@ async function settle() {
   }
 }
 
-async function render(opts: { settings?: SettingsApi; session?: SessionApi; overlay?: OverlayHost; isLinux?: boolean; onopenproviders?: () => void } = {}) {
+async function render(opts: {
+  settings?: SettingsApi; session?: SessionApi; overlay?: OverlayHost; isLinux?: boolean;
+  onopenproviders?: () => void; onopensession?: (id: string) => void;
+} = {}) {
   component = mount(SessionPanel, {
     target: document.body,
     props: {
@@ -83,6 +110,7 @@ async function render(opts: { settings?: SettingsApi; session?: SessionApi; over
       t: translator('en'),
       isLinux: opts.isLinux ?? true,
       onopenproviders: opts.onopenproviders ?? (() => undefined),
+      onopensession: opts.onopensession ?? (() => undefined),
     },
   });
   await settle();
@@ -119,7 +147,8 @@ function type(el: HTMLInputElement, value: string) {
 }
 
 async function startSession() {
-  check(byLabel('I understand'));
+  button('I understand and agree').click();
+  await settle();
   button('Start captions').click();
   await settle();
 }
@@ -133,23 +162,68 @@ describe('SessionPanel', () => {
     expect(onopenproviders).toHaveBeenCalled();
   });
 
-  it('refuses to start without consent and names the endpoints that will receive data', async () => {
+  it('refuses to start without consent and names every service that will receive data', async () => {
     const { api } = sessionApi();
     await render({ session: api });
-    expect(document.body.textContent).toContain('wss://stt.example.com');
-    expect(document.body.textContent).toContain('https://llm.example.com/v1');
+    const consent = document.querySelector('.consent')!.textContent!;
+    expect(consent).toContain('Speech-to-text — receives meeting audio');
+    expect(consent).toContain('Soniox work');
+    expect(consent).toContain('wss://stt.example.com');
+    expect(consent).toContain('https://llm.example.com/v1');
+    expect(consent).toContain('responsible for telling them');
     button('Start captions').click();
     await settle();
     expect(api.start).not.toHaveBeenCalled();
     expect(document.querySelector('[role="alert"]')?.textContent).toContain('Confirm where meeting audio and text are sent');
   });
 
-  it('resets consent when the destination profile changes before start', async () => {
-    await render();
-    check(byLabel('I understand'));
+  it('asks once: a confirmed set needs no new ack, a new destination does', async () => {
+    const { api } = sessionApi();
+    await render({ session: api });
+    button('I understand and agree').click();
+    await settle();
+    expect(api.consentAck).toHaveBeenCalledWith(1, ['stt1', 'tr1']);
+    expect(document.body.textContent).toContain('You have confirmed these destinations.');
     choose(byLabel('Speech-to-text profile'), 'stt2');
-    expect(byLabel<HTMLInputElement>('I understand').checked).toBe(false);
+    await settle();
     expect(document.body.textContent).toContain('wss://backup.example.com');
+    expect(button('I understand and agree')).toBeTruthy();
+    choose(byLabel('Speech-to-text profile'), 'stt1');
+    await settle();
+    expect(document.body.textContent).toContain('You have confirmed these destinations.');
+  });
+
+  it('names the notes model in consent and sends it with the session, then reports notes', async () => {
+    const { api, emit } = sessionApi({}, new Set(['stt1', 'tr1']));
+    const onopensession = vi.fn();
+    await render({ session: api, onopensession });
+    expect(document.body.textContent).toContain('You have confirmed these destinations.');
+    choose(byLabel('Notes model'), 'llm1');
+    await settle();
+    expect(document.querySelector('.consent')!.textContent).toContain('Notes — receives the full transcript after the meeting');
+    expect(document.querySelector('.consent')!.textContent).toContain('https://notes.example.com/v1');
+    await startSession();
+    expect(api.start.mock.calls[0][0].llm_profile_id).toBe('llm1');
+    button('Stop').click();
+    await settle();
+    expect(document.body.textContent).toContain('Writing bilingual notes');
+    emit({ type: 'notes.ready', session_id: 'sess' });
+    button('Open notes').click();
+    expect(onopensession).toHaveBeenCalledWith('sess');
+  });
+
+  it('reports a notes failure and points to History', async () => {
+    const { api, emit } = sessionApi({}, new Set(['stt1', 'tr1', 'llm1']));
+    await render({ session: api });
+    choose(byLabel('Notes model'), 'llm1');
+    await settle();
+    button('Start captions').click();
+    await settle();
+    button('Stop').click();
+    await settle();
+    emit({ type: 'notes.error', session_id: 'sess', error_code: 'LLM_OUTPUT_INVALID' });
+    expect(document.querySelector('.notes-status [role="alert"]')?.textContent).toContain('The model returned notes in an unexpected format.');
+    expect(button('Open in History')).toBeTruthy();
   });
 
   it('starts a Linux session with system audio and the chosen languages', async () => {
@@ -164,11 +238,11 @@ describe('SessionPanel', () => {
         output_lang: 'vi',
         stt_profile_id: 'stt1',
         translate_profile_id: 'tr1',
+        llm_profile_id: null,
         capture: [
           { type: 'pulse', source: 'remote', device: null },
           { type: 'pulse', source: 'mic', device: null },
         ],
-        consent_acked: true,
       },
       expect.any(Function),
     );

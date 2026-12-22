@@ -113,6 +113,9 @@ export function applyEvent(state: CaptionState, event: SessionEvent): CaptionSta
       return addLog(state, { type: 'error', errorCode: event.error_code });
     case 'session.ended':
       return { ...state, endedAt: event.ended_at, lines: state.lines.filter((l) => l.seq !== null) };
+    case 'notes.ready':
+    case 'notes.error':
+      return state;
   }
 }
 

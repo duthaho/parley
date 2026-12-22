@@ -1,4 +1,5 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
+import type { Label, ProviderKind } from './ipc';
 
 export type AudioSource = 'remote' | 'mic';
 
@@ -11,8 +12,24 @@ export interface StartInput {
   output_lang: string;
   stt_profile_id: string;
   translate_profile_id: string;
+  llm_profile_id: string | null;
   capture: CaptureInput[];
-  consent_acked: boolean;
+}
+
+export interface ConsentProvider {
+  kind: ProviderKind;
+  profile_id: string;
+  name: string;
+  adapter_id: string;
+  adapter_name: Label;
+  endpoint: string | null;
+  locality: 'cloud' | 'local';
+}
+
+export interface ConsentStatus {
+  version: number;
+  acked: boolean;
+  providers: ConsentProvider[];
 }
 
 export interface Started {
@@ -41,13 +58,17 @@ export type SessionEvent =
   | { type: 'capture.status'; source: AudioSource; state: 'running' | 'stopped' | 'failed'; error_code: string | null }
   | { type: 'session.gap'; source: AudioSource; from_ms: number; to_ms: number; error_code: string }
   | { type: 'session.error'; error_code: string }
-  | { type: 'session.ended'; ended_at: number };
+  | { type: 'session.ended'; ended_at: number }
+  | { type: 'notes.ready'; session_id: string }
+  | { type: 'notes.error'; session_id: string; error_code: string };
 
 export interface SessionApi {
   start(input: StartInput, onEvent: (event: SessionEvent) => void): Promise<Started>;
   stop(sessionId: string): Promise<void>;
   setOutputLang(sessionId: string, lang: string): Promise<void>;
   switchProvider(sessionId: string, kind: 'stt' | 'translate', profileId: string): Promise<void>;
+  consentStatus(profileIds: string[]): Promise<ConsentStatus>;
+  consentAck(version: number, profileIds: string[]): Promise<ConsentStatus>;
 }
 
 export const tauriSessionApi: SessionApi = {
@@ -59,4 +80,6 @@ export const tauriSessionApi: SessionApi = {
   stop: (sessionId) => invoke('session_stop', { sessionId }),
   setOutputLang: (sessionId, lang) => invoke('session_set_output_lang', { sessionId, lang }),
   switchProvider: (sessionId, kind, profileId) => invoke('session_switch_provider', { sessionId, kind, profileId }),
+  consentStatus: (profileIds) => invoke('consent_status', { profileIds }),
+  consentAck: (version, profileIds) => invoke('consent_ack', { version, profileIds }),
 };
