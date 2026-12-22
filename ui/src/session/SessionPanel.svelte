@@ -51,6 +51,7 @@
   let acking = $state(false);
   let switchConsent = $state<{ kind: ProviderKindLive; id: string; value: ConsentStatus } | null>(null);
   let consentRequest = 0;
+  let sessionRun = 0;
   let notesState = $state<{ status: 'generating' | 'ready' | 'failed' | 'none'; errorCode: string | null } | null>(null);
   let formErrors = $state<string[]>([]);
 
@@ -194,6 +195,7 @@
     captions = emptyCaptions();
     notesState = null;
     const meetingLangs = lang2 && lang2 !== lang1 ? [lang1, lang2] : [lang1];
+    const run = ++sessionRun;
     try {
       session = await sessionApi.start(
         {
@@ -205,10 +207,13 @@
           capture: captureInputs(),
         },
         (sessionEvent) => {
+          // An earlier session's channel stays open for its notes; its events must not touch this one.
+          if (run !== sessionRun) return;
           captions = applyEvent(captions, sessionEvent);
           if (sessionEvent.type === 'session.ended') phase = 'idle';
-          if (sessionEvent.type === 'notes.ready') notesState = { status: 'ready', errorCode: null };
-          if (sessionEvent.type === 'notes.error') notesState = { status: 'failed', errorCode: sessionEvent.error_code };
+          const own = sessionEvent.type.startsWith('notes.') && 'session_id' in sessionEvent && sessionEvent.session_id === session?.session_id;
+          if (sessionEvent.type === 'notes.ready' && own) notesState = { status: 'ready', errorCode: null };
+          if (sessionEvent.type === 'notes.error' && own) notesState = { status: 'failed', errorCode: sessionEvent.error_code };
         },
       );
       if (phase === 'starting') phase = 'running';
