@@ -418,3 +418,42 @@ fn version_two_history_gains_assists_without_changing_notes() {
     drop(store);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn cached_assist_queries_keep_translations_with_their_own_segment() {
+    use parley_store::history::SessionStore;
+    let store = HistoryStore::ephemeral("KEYCHAIN_UNAVAILABLE").unwrap();
+    store.begin("snapshot", 0, "[]", "en").unwrap();
+    for seq in 0..3u64 {
+        store
+            .append(&Segment {
+                id: format!("segment-{seq}"),
+                session_id: "snapshot".into(),
+                source: "remote".into(),
+                seq,
+                start_ms: seq * 100,
+                end_ms: seq * 100 + 10,
+                lang: Some("en".into()),
+                text: format!("line {seq}"),
+            })
+            .unwrap();
+    }
+    store
+        .translation("segment-0", "fr", Some("bonjour"), "ok", "test")
+        .unwrap();
+    store
+        .translation("segment-1", "vi", Some("xin chào"), "ok", "test")
+        .unwrap();
+    let first = store.segments_since("snapshot", 0).unwrap();
+    assert_eq!(first.len(), 3);
+    assert_eq!(first[0].translations[0].text, "bonjour");
+    assert_eq!(first[1].translations[0].text, "xin chào");
+    assert!(first[2].translations.is_empty());
+    let recent = store.segments_since("snapshot", 50).unwrap();
+    assert_eq!(recent.len(), 2);
+    assert_eq!(recent[0].segment.id, "segment-1");
+    assert_eq!(recent[0].translations.len(), 1);
+    assert_eq!(recent[0].translations[0].lang, "vi");
+    assert_eq!(recent[0].translations[0].text, "xin chào");
+    assert!(recent[1].translations.is_empty());
+}

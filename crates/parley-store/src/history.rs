@@ -520,7 +520,7 @@ impl SessionStore for HistoryStore {
         from_ms: u64,
     ) -> Result<Vec<SegmentWithTranslations>, StoreError> {
         let db = self.db()?;
-        let mut query = db.prepare("SELECT id,session_id,source,seq,start_ms,end_ms,lang,text FROM segments WHERE session_id=?1 AND end_ms>=?2 ORDER BY start_ms,seq LIMIT 2001").map_err(failed)?;
+        let mut query = db.prepare_cached("SELECT id,session_id,source,seq,start_ms,end_ms,lang,text FROM segments WHERE session_id=?1 AND end_ms>=?2 ORDER BY start_ms,seq LIMIT 2001").map_err(failed)?;
         let segments = query
             .query_map(params![id, sql(from_ms)?], |r| {
                 Ok(Segment {
@@ -542,11 +542,28 @@ impl SessionStore for HistoryStore {
                 code: "ASSIST_CONTEXT_TOO_LARGE",
             });
         }
-        segments.into_iter().map(|segment| {
-            let translations = db.prepare("SELECT target_lang,text FROM translations WHERE segment_id=?1 AND status IN ('ok','same_language') ORDER BY target_lang").map_err(failed)?.query_map([&segment.id],|r|Ok(StoredTranslation {lang:r.get(0)?,text:r.get(1)?})).map_err(failed)?.collect::<Result<Vec<_>,_>>().map_err(failed)?;
-            Ok(SegmentWithTranslations {segment,translations})
-        }).collect()
+        let mut translations_query = db.prepare_cached("SELECT target_lang,text FROM translations WHERE segment_id=?1 AND status IN ('ok','same_language') ORDER BY target_lang").map_err(failed)?;
+        segments
+            .into_iter()
+            .map(|segment| {
+                let translations = translations_query
+                    .query_map([&segment.id], |r| {
+                        Ok(StoredTranslation {
+                            lang: r.get(0)?,
+                            text: r.get(1)?,
+                        })
+                    })
+                    .map_err(failed)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(failed)?;
+                Ok(SegmentWithTranslations {
+                    segment,
+                    translations,
+                })
+            })
+            .collect()
     }
+
     fn record_assist(&self, a: &Assist) -> Result<(), StoreError> {
         self.db()?.execute("INSERT INTO assists(id,session_id,kind,input,output,created_at) VALUES (?1,?2,?3,?4,?5,?6)", params![a.id,a.session_id,a.kind,a.input,a.output,sql(a.created_at)?]).map_err(failed)?;
         Ok(())
