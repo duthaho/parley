@@ -3,11 +3,11 @@
   import type { Translate } from '../lib/i18n';
   import { errorCode } from '../lib/ipc';
   import { tauriAssistApi, type AssistApi, type AssistEvent } from '../lib/session';
-  interface Props { sessionId: string; active: boolean; enabled: boolean; event: AssistEvent | null; t: Translate; isLinux: boolean; api?: AssistApi; provider?: string }
-  let { sessionId, active, enabled, event, t, isLinux, api = tauriAssistApi, provider = '' }: Props = $props();
+  interface Props { sessionId: string; active: boolean; enabled: boolean; event: AssistEvent | null; t: Translate; isLinux: boolean; api?: AssistApi; provider?: string; meetingLang?: string }
+  let { sessionId, active, enabled, event, t, isLinux, api = tauriAssistApi, provider = '', meetingLang }: Props = $props();
   let minutes = $state(3);
   let intent = $state('');
-  let lang = $state('en');
+  let lang = $state(untrack(() => meetingLang ?? t.locale));
   let summaryLang = $state(untrack(() => t.locale));
   let catchupPending = $state(false);
   let replyPending = $state(false);
@@ -17,6 +17,15 @@
   let error = $state('');
   let copied = $state(-1);
   let generation = 0;
+  let replyGeneration = 0;
+  function invalidateReply() {
+    replyGeneration++;
+    replyPending = false; suggestions = []; copied = -1; error = '';
+  }
+  $effect(() => {
+    void t.locale;
+    invalidateReply();
+  });
   $effect(() => {
     if (event && event.request_id === requestId) {
       catchupPending = false;
@@ -25,7 +34,7 @@
     }
   });
   $effect(() => {
-    if (!active) { generation++; catchupPending = false; replyPending = false; requestId = ''; }
+    if (!active) { generation++; catchupPending = false; requestId = ''; invalidateReply(); }
   });
   async function catchup() {
     error = ''; summary = null; catchupPending = true; requestId = '';
@@ -36,17 +45,23 @@
     } catch (e) { if (current === generation) {error = t.error(errorCode(e)); catchupPending = false;} }
   }
   async function reply(e: SubmitEvent) {
-    e.preventDefault(); error = ''; suggestions = []; copied = -1; replyPending = true;
-    const current = generation;
+    e.preventDefault();
+    if (!active || !enabled || replyPending || !intent.trim() || !lang.trim()) return;
+    const query = { intent, lang, intentLang: t.locale };
+    const current = ++replyGeneration;
+    const isCurrent = () => active && enabled && current === replyGeneration
+      && intent === query.intent && lang === query.lang && t.locale === query.intentLang;
+    error = ''; suggestions = []; copied = -1; replyPending = true;
     try {
-      const result = await api.reply(sessionId, intent, t.locale, lang);
-      if (current === generation) suggestions = result.suggestions;
-    } catch (e) { if (current === generation) error = t.error(errorCode(e)); }
-    finally { if (current === generation) replyPending = false; }
+      const result = await api.reply(sessionId, query.intent, query.intentLang, query.lang);
+      if (isCurrent()) suggestions = result.suggestions;
+    } catch (e) { if (isCurrent()) error = t.error(errorCode(e)); }
+    finally { if (current === replyGeneration) replyPending = false; }
   }
   async function copy(text: string, index: number) {
-    try { await api.copy(text); copied = index; }
-    catch { error = t('assistCopyFailed'); }
+    const current = replyGeneration;
+    try { await api.copy(text); if (current === replyGeneration) copied = index; }
+    catch { if (current === replyGeneration) error = t('assistCopyFailed'); }
   }
 </script>
 <section class="panel assist" aria-label={t('assistTitle')}>
@@ -61,9 +76,9 @@
     <button type="button" onclick={catchup} disabled={catchupPending || !minutes || minutes < 1 || minutes > 30}>{catchupPending ? t('assistBusy') : t('assistCatchup')}</button>
     <form onsubmit={reply}>
       <label for="assist-intent">{t('assistIntent')}</label>
-      <textarea id="assist-intent" bind:value={intent} maxlength="2000" required></textarea>
+      <textarea id="assist-intent" bind:value={intent} oninput={invalidateReply} maxlength="2000" required></textarea>
       <label for="assist-lang">{t('assistLanguage')}</label>
-      <input id="assist-lang" bind:value={lang} required maxlength="80" />
+      <input id="assist-lang" bind:value={lang} oninput={invalidateReply} required maxlength="80" />
       <button type="submit" disabled={replyPending || !intent.trim()}>{replyPending ? t('assistBusy') : t('assistReplies')}</button>
     </form>
   </fieldset>

@@ -519,3 +519,11 @@ it('keeps captions running when the selected assistant cannot be prepared', asyn
   expect(api.stop).toHaveBeenCalledWith('sess');
   expect(document.querySelector('.notes-status')?.textContent ?? '').not.toContain('Writing bilingual notes');
 });
+
+it('passes the primary meeting language to the live reply assistant', async () => {
+  const {api}=sessionApi(); await render({session:api});
+  choose(byLabel('Meeting language'),'vi');
+  choose(byLabel('Assistant and notes model'),'llm1'); await settle(); await startSession();
+  expect(api.start.mock.calls[0][0].meeting_langs[0]).toBe('vi');
+  expect(document.querySelector<HTMLInputElement>('#assist-lang')!.value).toBe('vi');
+});

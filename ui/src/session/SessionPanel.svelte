@@ -450,7 +450,7 @@
         <div class="row2">
           <div class="field">
             <label for="lang1">{t('meetingLang1')}</label>
-            <select id="lang1" bind:value={lang1} disabled={phase !== 'idle'}>
+            <select id="lang1" value={lang1} disabled={phase !== 'idle'} onchange={(e) => (lang1 = e.currentTarget.value)}>
               {#each LANGS as tag (tag)}<option value={tag}>{langName(tag)}</option>{/each}
             </select>
           </div>
@@ -618,7 +618,7 @@
         {#if session}
           {#if session.assist_error}<p role="alert">{t.error(session.assist_error)}</p>{/if}
           {#key session.session_id}
-            <AssistPanel sessionId={session.session_id} active={phase === 'running'} enabled={!!llmId && !session.assist_error} provider={String(profileById.get(llmId)?.config.endpoint ?? profileById.get(llmId)?.name ?? llmId)} event={assistEvent} {t} {isLinux} />
+            <AssistPanel meetingLang={lang1} sessionId={session.session_id} active={phase === 'running'} enabled={!!llmId && !session.assist_error} provider={String(profileById.get(llmId)?.config.endpoint ?? profileById.get(llmId)?.name ?? llmId)} event={assistEvent} {t} {isLinux} />
           {/key}
         {/if}
         <h2>{t('transcript')}</h2>
