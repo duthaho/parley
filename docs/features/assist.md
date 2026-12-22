@@ -16,6 +16,9 @@ permanent screen-share warning. All results are plain text, including HTML and
 Markdown supplied by a model. Each suggestion has one copy button. Clipboard
 writes use the official Tauri clipboard-manager plugin with only write-text
 permission on the main window (no read, HTML, image, or clear permission).
+Copied suggestions can remain in system clipboard history, clipboard managers
+or cloud clipboard sync even after Parley clears its displayed results. Parley
+does not set history/cloud exclusion flags or erase those external copies.
 A localized error appears if the OS rejects a write. Native clipboard and capture
 exclusion still need verification on the reference OS matrix.
 See [Tauri clipboard documentation](https://v2.tauri.app/plugin/clipboard/).
@@ -67,6 +70,10 @@ review text before copying it.
 - `assist_reply { session_id, intent, intent_lang?, target_lang? }` returns
   `{ suggestions: string[] }`. Intent is nonblank and at most 2,000 characters.
   Default target is the first meeting language, then the output language.
+  The UI initializes the reply-language field from the primary meeting language.
+  `intent_lang` is currently a hint taken from the UI language (`t.locale`),
+  not language detection of what the user typed. Changing intent, reply language
+  or UI language invalidates pending reply output/errors and clears old suggestions.
   Returns 2–3 nonblank suggestions, at most 600 Unicode characters each.
 - Errors: `LLM_PROFILE_REQUIRED`, `LLM_OUTPUT_INVALID`, `ASSIST_BUSY`,
   `ASSIST_INPUT_INVALID`, `ASSIST_NO_CONTEXT`, `ASSIST_CONTEXT_TOO_LARGE`,
@@ -84,7 +91,9 @@ capabilities permit these commands; the caption overlay cannot invoke them.
 
 `SessionStore::segments_since` returns committed source segments overlapping the
 requested time window and their successful translations, isolated by session,
-ordered by start time and sequence. Snapshots are bounded to 2,000 segments and
+ordered by start time and sequence. The store reuses cached prepared statements
+for the segment snapshot and translations rather than compiling a translation
+query per segment. Snapshots are bounded to 2,000 segments and
 120,000 bytes of source text; encoded prompts are bounded to 240,000 bytes. Excess context is
 reported explicitly instead of silently dropping it. Notes can use the same
 interface and structured LLM boundary.
