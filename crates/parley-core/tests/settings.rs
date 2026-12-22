@@ -643,7 +643,7 @@ fn windows_model_directory_acl_has_only_current_user() {
     let script = concat!(
         include_str!("../../parley-provider-api/src/models/windows-acl.ps1"),
         "\n",
-        "$actual=Get-Acl -LiteralPath $env:PARLEY_MODEL_DIRECTORY; if (!$actual.AreAccessRulesProtected -or $actual.Access.Count -ne 1 -or $actual.Access[0].IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) { throw 'Model directory ACL is not private' }"
+        "$actual=[System.IO.Directory]::GetAccessControl($env:PARLEY_MODEL_DIRECTORY); if (!$actual.AreAccessRulesProtected -or $actual.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]).Count -ne 1 -or $actual.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])[0].IdentityReference.Value -ne $sid.Value) { throw 'Model directory ACL is not private' }"
     );
     let output = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
