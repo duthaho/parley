@@ -735,3 +735,135 @@ async fn switch_to_unconfirmed_destination_is_refused_before_any_contact() {
     handle.stop().await.unwrap();
     std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
+
+struct Assistant {
+    release: Arc<tokio::sync::Notify>,
+    entered: Arc<AtomicUsize>,
+}
+#[async_trait]
+impl ChatModel for Assistant {
+    async fn complete(&self, req: ChatRequest) -> Result<ChatStream, ProviderError> {
+        self.entered.fetch_add(1, Ordering::Relaxed);
+        self.release.notified().await;
+        let text = if req.json_schema.unwrap()["properties"]
+            .get("suggestions")
+            .is_some()
+        {
+            r#"{"suggestions":["Yes","Certainly"]}"#
+        } else {
+            r#"{"summary":"A decision","points":["Ship"]}"#
+        };
+        Ok(Box::pin(futures_util::stream::iter([Ok(
+            ChatChunk::Done { text: text.into() },
+        )])))
+    }
+    async fn health_check(&self) -> Result<(), ProviderError> {
+        Ok(())
+    }
+}
+#[tokio::test]
+async fn assist_is_bounded_and_captions_continue_while_llm_waits() {
+    let file = fixture();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let output = events.clone();
+    let opened = Opened::default();
+    let handle = start(
+        config(),
+        vec![Source {
+            source: AudioSource::Remote,
+            capture: Capture::wav(&file).unwrap(),
+        }],
+        speech(opened.clone(), Arc::new(AtomicUsize::new(0)), false),
+        translation(0, false),
+        HistoryStore::ephemeral("KEYCHAIN_UNAVAILABLE").unwrap(),
+        Arc::new(move |e| {
+            output.lock().unwrap().push(e);
+            true
+        }),
+    )
+    .await
+    .unwrap();
+    let en = LanguageTag::parse("en").unwrap();
+    assert_eq!(
+        handle.catchup(3, en.clone()).await.unwrap_err().code,
+        "LLM_PROFILE_REQUIRED"
+    );
+    assert_eq!(
+        handle.catchup(0, en.clone()).await.unwrap_err().code,
+        "ASSIST_INPUT_INVALID"
+    );
+    assert_eq!(
+        handle.reply(" ".into(), None, None).await.unwrap_err().code,
+        "ASSIST_INPUT_INVALID"
+    );
+    let release = Arc::new(tokio::sync::Notify::new());
+    let entered = Arc::new(AtomicUsize::new(0));
+    handle
+        .configure_llm(Arc::new(Assistant {
+            release: release.clone(),
+            entered: entered.clone(),
+        }))
+        .await
+        .unwrap();
+    assert_eq!(
+        handle.catchup(3, en.clone()).await.unwrap_err().code,
+        "ASSIST_NO_CONTEXT"
+    );
+    let sender = opened.lock().unwrap()[0].clone();
+    sender.send(Ok(final_event(1, "Planning"))).await.unwrap();
+    wait(&events, |e| {
+        e.iter().any(|e| matches!(e, Event::Final { .. }))
+    })
+    .await;
+    let first = handle.catchup(3, en.clone()).await.unwrap();
+    let second = handle.catchup(3, en.clone()).await.unwrap();
+    assert_eq!(
+        handle.catchup(3, en.clone()).await.unwrap_err().code,
+        "ASSIST_BUSY"
+    );
+    sender
+        .send(Ok(final_event(2, "Still captioning")))
+        .await
+        .unwrap();
+    wait(&events, |e| {
+        e.iter()
+            .any(|e| matches!(e,Event::Translation {text,..} if text.contains("Still captioning")))
+    })
+    .await;
+    assert_eq!(entered.load(Ordering::Relaxed), 2);
+    release.notify_waiters();
+    wait(&events,|e|e.iter().filter(|e|matches!(e,Event::AssistDone {request_id,..} if request_id==&first || request_id==&second)).count()==2).await;
+    let reply_handle = handle.clone();
+    let reply = tokio::spawn(async move { reply_handle.reply("Agree".into(), None, None).await });
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while entered.load(Ordering::Relaxed) < 3 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    release.notify_waiters();
+    assert_eq!(reply.await.unwrap().unwrap()["suggestions"][0], "Yes");
+    let abandoned = handle.catchup(3, en.clone()).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while entered.load(Ordering::Relaxed) < 4 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    handle.stop().await.unwrap();
+    assert_eq!(
+        handle.catchup(3, en).await.unwrap_err().code,
+        "SESSION_NOT_FOUND"
+    );
+    release.notify_waiters();
+    assert!(
+        !events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e,Event::AssistDone {request_id,..} if request_id==&abandoned))
+    );
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}

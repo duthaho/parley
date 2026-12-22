@@ -5,6 +5,7 @@ import { translator } from '../lib/i18n';
 import type { Locale, ProfileView, SettingsApi } from '../lib/ipc';
 import type { OverlayHost } from '../lib/overlay';
 import type { ConsentStatus, SessionApi, SessionEvent, Started, StartInput } from '../lib/session';
+import { tauriAssistApi } from '../lib/session';
 import SessionPanel from './SessionPanel.svelte';
 
 function profile(id: string, kind: 'stt' | 'translate' | 'llm', name: string, endpoint: string): ProfileView {
@@ -478,4 +479,29 @@ describe('SessionPanel', () => {
     hiddenFromOverlay();
     expect(button('Show caption window').getAttribute('aria-pressed')).toBe('false');
   });
+});
+
+it('shows only the matching catch-up event, preserves captions, and reports assistant errors', async () => {
+  const { api, emit } = sessionApi();
+  const catchup = vi.spyOn(tauriAssistApi, 'catchup').mockResolvedValue({ request_id: 'request-1' });
+  await render({ session: api, settings: settingsApi([...defaultProfiles, profile('llm1', 'llm', 'Assistant', 'https://assistant.example/v1')]) });
+  check(byLabel('I understand'));
+  choose(byLabel('Assistant profile'), 'llm1');
+  expect(byLabel<HTMLInputElement>('I understand').checked).toBe(false);
+  expect(document.body.textContent).toContain('https://assistant.example/v1');
+  await startSession();
+  expect(api.start.mock.calls[0][0].llm_profile_id).toBe('llm1');
+  button('Catch me up').click(); await settle();
+  emit({ type:'assist.done',request_id:'stale',output:{summary:'Wrong request',points:['bad']} });
+  expect(document.body.textContent).not.toContain('Wrong request');
+  emit({ type:'assist.done',request_id:'request-1',output:{summary:'<script>plain text</script>',points:['Ship']} });
+  expect(document.body.textContent).toContain('<script>plain text</script>');
+  expect(document.querySelector('script')).toBeNull();
+  expect(button('Stop')).toBeTruthy();
+  catchup.mockResolvedValue({request_id:'request-2'});
+  button('Catch me up').click(); await settle();
+  emit({type:'assist.error',request_id:'request-2',error_code:'LLM_OUTPUT_INVALID'});
+  expect(document.body.textContent).toContain('invalid response');
+  expect(button('Catch me up').disabled).toBe(false);
+  catchup.mockRestore();
 });

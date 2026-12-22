@@ -33,3 +33,5 @@ pub fn log_metadata(event: MetadataEvent) {
 
 pub mod glossary;
 pub mod language;
+
+pub mod llm;

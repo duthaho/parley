@@ -4,7 +4,7 @@ use crate::settings::PreparedProvider;
 use futures_util::StreamExt;
 use parley_audio::{BUFFER_FRAMES, Capture, SileroVad};
 use parley_provider_api::*;
-use parley_store::history::{HistoryStatus, HistoryStore, Segment};
+use parley_store::history::{Assist, HistoryStatus, HistoryStore, Segment, SessionStore};
 use serde::Serialize;
 use std::{
     collections::{HashSet, VecDeque},
@@ -88,6 +88,16 @@ pub enum Event {
         state: &'static str,
         error_code: Option<&'static str>,
     },
+    #[serde(rename = "assist.done")]
+    AssistDone {
+        request_id: String,
+        output: serde_json::Value,
+    },
+    #[serde(rename = "assist.error")]
+    AssistError {
+        request_id: String,
+        error_code: &'static str,
+    },
     #[serde(rename = "session.ended")]
     Ended { ended_at: u64 },
     #[serde(rename = "session.error")]
@@ -129,8 +139,51 @@ enum Command {
     Target(LanguageTag, Ack),
     Switch(ProviderSelection, Ack),
     Stop(Ack),
+    Llm(Arc<dyn ChatModel>, Ack),
+    Catchup(
+        u32,
+        LanguageTag,
+        oneshot::Sender<Result<String, SessionError>>,
+    ),
+    Reply(
+        String,
+        Option<LanguageTag>,
+        Option<LanguageTag>,
+        oneshot::Sender<Result<serde_json::Value, SessionError>>,
+    ),
 }
 impl SessionHandle {
+    pub async fn configure_llm(&self, model: Arc<dyn ChatModel>) -> Result<(), SessionError> {
+        self.command(|ack| Command::Llm(model, ack)).await
+    }
+    pub async fn catchup(&self, minutes: u32, lang: LanguageTag) -> Result<String, SessionError> {
+        if !(1..=30).contains(&minutes) {
+            return Err(err("ASSIST_INPUT_INVALID"));
+        }
+        let (tx, rx) = oneshot::channel();
+        self.tx
+            .send(Command::Catchup(minutes, lang, tx))
+            .await
+            .map_err(|_| err("SESSION_NOT_FOUND"))?;
+        rx.await.map_err(|_| err("SESSION_NOT_FOUND"))?
+    }
+    pub async fn reply(
+        &self,
+        intent: String,
+        intent_lang: Option<LanguageTag>,
+        target: Option<LanguageTag>,
+    ) -> Result<serde_json::Value, SessionError> {
+        if intent.trim().is_empty() || intent.chars().count() > 2000 {
+            return Err(err("ASSIST_INPUT_INVALID"));
+        }
+        let (tx, rx) = oneshot::channel();
+        self.tx
+            .send(Command::Reply(intent, intent_lang, target, tx))
+            .await
+            .map_err(|_| err("SESSION_NOT_FOUND"))?;
+        rx.await.map_err(|_| err("SESSION_NOT_FOUND"))?
+    }
+
     pub async fn set_output_lang(&self, lang: LanguageTag) -> Result<(), SessionError> {
         self.command(|ack| Command::Target(lang, ack)).await
     }
@@ -301,6 +354,8 @@ pub async fn start(
         adapter: translate.adapter_id,
         translation_generation: 0,
         translations: JoinSet::new(),
+        llm: None,
+        assists: JoinSet::new(),
         start,
         stopping: None,
         last_switch: 0,
@@ -328,6 +383,19 @@ enum Input {
     Status(Event),
     Done,
 }
+struct AssistInput {
+    id: String,
+    minutes: Option<u32>,
+    intent: Option<String>,
+    intent_lang: Option<LanguageTag>,
+    lang: LanguageTag,
+    reply: Option<oneshot::Sender<Result<serde_json::Value, SessionError>>>,
+}
+struct AssistResult {
+    record: Assist,
+    result: Result<serde_json::Value, SessionError>,
+    reply: Option<oneshot::Sender<Result<serde_json::Value, SessionError>>>,
+}
 struct Actor {
     id: String,
     target: LanguageTag,
@@ -350,6 +418,8 @@ struct Actor {
     adapter: String,
     translation_generation: u64,
     translations: JoinSet<TranslationResult>,
+    llm: Option<Arc<dyn ChatModel>>,
+    assists: JoinSet<AssistResult>,
     start: Instant,
     stopping: Option<(Ack, Instant)>,
     last_switch: u64,
@@ -383,6 +453,18 @@ impl Actor {
                 .unwrap_or_else(|| Instant::now() + Duration::from_secs(86400));
             tokio::select! {
                 command=self.commands.recv()=>match command {
+                    Some(Command::Llm(model,ack))=> {
+                        self.llm=Some(model);
+                        let _=ack.send(Ok(()));
+                    }
+                    Some(Command::Catchup(minutes,lang,ack))=> {
+                        let request_id = uuid::Uuid::new_v4().to_string();
+                        let result=self.launch_assist(AssistInput {id:request_id.clone(),minutes:Some(minutes),intent:None,intent_lang:None,lang,reply:None}).map(|_|request_id);
+                        let _=ack.send(result);
+                    }
+                    Some(Command::Reply(intent,intent_lang,target,ack))=> {
+                        self.launch_reply(intent,intent_lang,target,ack);
+                    }
                     Some(Command::Target(lang,ack))=> {
                         let result=self.store.target(&self.id,lang.as_str()).map_err(SessionError::from);
                         if result.is_ok(){self.target=lang;}
@@ -416,6 +498,22 @@ impl Actor {
                     }
                     None=>done=self.controls.len(),
                 },
+                Some(result)=self.assists.join_next(), if !self.assists.is_empty()=> {
+                    match result {
+                        Ok(mut a)=> {
+                            if let Ok(output)=&a.result {
+                                a.record.output=output.to_string();
+                                if let Err(e)=self.store.record_assist(&a.record) {a.result=Err(e.into());}
+                            }
+                            if let Some(reply)=a.reply {let _=reply.send(a.result);}
+                            else {match a.result {
+                                Ok(output)=>{(self.sink)(Event::AssistDone {request_id:a.record.id,output});},
+                                Err(e)=>{(self.sink)(Event::AssistError {request_id:a.record.id,error_code:e.code});},
+                            }}
+                        },
+                        Err(_)=>{(self.sink)(Event::Error {error_code:"SESSION_TASK_FAILED"});},
+                    }
+                },
                 Some(result)=self.translations.join_next(), if !self.translations.is_empty()=>{
                     match result {
                         Ok(t)=>self.translated(t),
@@ -428,6 +526,8 @@ impl Actor {
                 _=tokio::time::sleep_until(deadline), if self.stopping.is_some()=>{timed_out=true;break;},
             }
         }
+        self.assists.abort_all();
+        while self.assists.join_next().await.is_some() {}
         self.workers.abort_all();
         while self.workers.join_next().await.is_some() {}
         self.translations.abort_all();
@@ -446,6 +546,113 @@ impl Actor {
         if let Some((ack, _)) = self.stopping.take() {
             let _ = ack.send(result);
         }
+    }
+    fn assist_ready(&self) -> Result<Arc<dyn ChatModel>, SessionError> {
+        if self.stopping.is_some() {
+            return Err(err("SESSION_STOPPING"));
+        }
+        if self.assists.len() >= 2 {
+            return Err(err("ASSIST_BUSY"));
+        }
+        self.llm.clone().ok_or(err("LLM_PROFILE_REQUIRED"))
+    }
+    fn launch_reply(
+        &mut self,
+        intent: String,
+        intent_lang: Option<LanguageTag>,
+        target: Option<LanguageTag>,
+        ack: oneshot::Sender<Result<serde_json::Value, SessionError>>,
+    ) {
+        // Validate before moving the reply channel into a worker.
+        if let Err(e) = self.assist_ready() {
+            let _ = ack.send(Err(e));
+            return;
+        }
+        let lang = target.unwrap_or_else(|| {
+            self.langs
+                .first()
+                .cloned()
+                .unwrap_or_else(|| self.target.clone())
+        });
+        // launch_assist reports snapshot errors through the reply channel.
+        let _ = self.launch_assist(AssistInput {
+            id: uuid::Uuid::new_v4().to_string(),
+            minutes: None,
+            intent: Some(intent),
+            intent_lang,
+            lang,
+            reply: Some(ack),
+        });
+    }
+    fn launch_assist(&mut self, input: AssistInput) -> Result<(), SessionError> {
+        let AssistInput {
+            id,
+            minutes,
+            intent,
+            intent_lang,
+            lang,
+            reply,
+        } = input;
+        let snapshot = (|| {
+            let model = self.assist_ready()?;
+            let from = (self.start.elapsed().as_millis() as u64)
+                .saturating_sub(u64::from(minutes.unwrap_or(3)) * 60000);
+            let segments = self.store.segments_since(&self.id, from)?;
+            if segments.is_empty() {
+                return Err(err("ASSIST_NO_CONTEXT"));
+            }
+            let data = serde_json::json!({"segments":segments,"intent":intent,"intent_lang":intent_lang,"target_lang":lang});
+            crate::llm::data_message(&data)?;
+            Ok((model, data))
+        })();
+        let (model, data) = match snapshot {
+            Ok(s) => s,
+            Err(e) => {
+                if let Some(ack) = reply {
+                    let _ = ack.send(Err(e.clone()));
+                }
+                return Err(e);
+            }
+        };
+        let catchup = minutes.is_some();
+        let schema = if catchup {
+            crate::llm::catchup_schema()
+        } else {
+            crate::llm::reply_schema()
+        };
+        let instruction = if catchup {
+            "Summarize the recent meeting in target_lang with a summary and 1–5 key points."
+        } else {
+            "Offer 2–3 distinct replies expressing the user's intent in target_lang. Never send or speak a reply."
+        };
+        let record = Assist {
+            id,
+            session_id: self.id.clone(),
+            kind: if catchup { "catchup" } else { "reply" }.into(),
+            input: if catchup {
+                minutes.map(|n| n.to_string())
+            } else {
+                intent
+            },
+            output: String::new(),
+            created_at: millis(),
+        };
+        self.assists.spawn(async move {
+            let result = crate::llm::structured(
+                model.as_ref(),
+                instruction,
+                &data,
+                &schema,
+                Duration::from_secs(if catchup { 5 } else { 4 }),
+            )
+            .await;
+            AssistResult {
+                record,
+                result,
+                reply,
+            }
+        });
+        Ok(())
     }
     fn stt(
         &mut self,

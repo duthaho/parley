@@ -1,0 +1,4 @@
+BEGIN IMMEDIATE;
+DROP TABLE assists;
+PRAGMA user_version=2;
+COMMIT;

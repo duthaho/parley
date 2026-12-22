@@ -182,6 +182,7 @@ fn isolated_history_migration_up_down_up() {
     );
     db.execute_batch(include_str!("../migrations/002_history_notes.up.sql"))
         .unwrap();
+    db.execute_batch(include_str!("../migrations/003_history_assists.down.sql")).unwrap();
     db.execute_batch(include_str!("../migrations/002_history_notes.down.sql"))
         .unwrap();
     db.execute_batch(include_str!("../migrations/002_history_notes.up.sql"))
@@ -259,5 +260,113 @@ fn version_one_history_gains_notes_table_and_keeps_sessions() {
         .unwrap();
     assert!(store.session("old").unwrap().has_notes);
     drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn assist_migration_up_down_up_preserves_existing_history() {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!("../migrations/001_history.up.sql"))
+        .unwrap();
+    db.execute_batch(include_str!("../migrations/002_history_notes.up.sql")).unwrap();
+    db.execute("INSERT INTO sessions(id,started_at,status,meeting_langs,output_lang,app_version) VALUES ('keep',0,'active','[]','en','test')",[]).unwrap();
+    for migration in [
+        include_str!("../migrations/003_history_assists.up.sql"),
+        include_str!("../migrations/003_history_assists.down.sql"),
+        include_str!("../migrations/003_history_assists.up.sql"),
+    ] {
+        db.execute_batch(migration).unwrap();
+    }
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+            .unwrap(),
+        3
+    );
+}
+#[test]
+fn assist_queries_isolate_sessions_and_survive_persistent_reopen() {
+    use parley_store::history::{Assist, SessionStore};
+    let dir = directory();
+    let vault = Vault::default();
+    for persistent in [true, false] {
+        let store = if persistent {
+            HistoryStore::open(&dir, &vault).unwrap()
+        } else {
+            HistoryStore::ephemeral("KEYCHAIN_UNAVAILABLE").unwrap()
+        };
+        for id in ["a", "b"] {
+            store.begin(id, 0, "[]", "en").unwrap();
+        }
+        for (id, session_id, start_ms, end_ms) in [
+            ("old", "a", 0, 20),
+            ("recent", "a", 100, 200),
+            ("other", "b", 150, 200),
+        ] {
+            store
+                .append(&Segment {
+                    id: id.into(),
+                    session_id: session_id.into(),
+                    source: "remote".into(),
+                    seq: if id == "old" { 0 } else { 1 },
+                    start_ms,
+                    end_ms,
+                    lang: Some("en".into()),
+                    text: id.into(),
+                })
+                .unwrap();
+        }
+        store
+            .translation("recent", "vi", Some("gần đây"), "ok", "test")
+            .unwrap();
+        let rows = store.segments_since("a", 100).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].segment.id, "recent");
+        assert_eq!(rows[0].translations[0].text, "gần đây");
+        assert!(store.segments_since("missing", 0).unwrap().is_empty());
+        let record = Assist {
+            id: "assist".into(),
+            session_id: "a".into(),
+            kind: "reply".into(),
+            input: Some("yes".into()),
+            output: r#"{"suggestions":["yes","sure"]}"#.into(),
+            created_at: 2,
+        };
+        store.record_assist(&record).unwrap();
+        let invalid = Assist {
+            id: "invalid".into(),
+            session_id: "missing".into(),
+            ..record
+        };
+        assert!(store.record_assist(&invalid).is_err());
+        drop(store);
+        if persistent {
+            let store = HistoryStore::open(&dir, &vault).unwrap();
+            assert_eq!(store.segments_since("a", 100).unwrap().len(), 1);
+            drop(store);
+            let db = rusqlite::Connection::open(dir.join("history.db")).unwrap();
+            let key = vault.read("db-key").unwrap();
+            db.execute_batch(&format!(
+                "PRAGMA key=\"x'{}'\"; PRAGMA foreign_keys=ON;",
+                key.as_str()
+            ))
+            .unwrap();
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM assists", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                1
+            );
+            db.execute("DELETE FROM sessions WHERE id='a'", []).unwrap();
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM assists", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }

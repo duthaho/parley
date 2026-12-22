@@ -18,5 +18,6 @@ parley-provider-api.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 [lints]
 workspace = true

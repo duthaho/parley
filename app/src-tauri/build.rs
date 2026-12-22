@@ -10,6 +10,8 @@ fn main() {
             "provider_profile_list",
             "provider_profile_test",
             "session_start",
+            "assist_catchup",
+            "assist_reply",
             "session_stop",
             "session_set_output_lang",
             "session_switch_provider",

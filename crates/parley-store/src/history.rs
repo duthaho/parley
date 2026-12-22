@@ -66,8 +66,34 @@ pub struct StoredNotes {
     pub adapter_id: String,
     pub created_at: u64,
 }
-/// Cloned handles share one connection, so a finished session stays readable
-/// (history, notes, export) after its pipeline has stopped.
+#[derive(Serialize)]
+pub struct SegmentWithTranslations {
+    pub segment: Segment,
+    pub translations: Vec<StoredTranslation>,
+}
+#[derive(Serialize)]
+pub struct StoredTranslation {
+    pub lang: String,
+    pub text: String,
+}
+pub struct Assist {
+    pub id: String,
+    pub session_id: String,
+    pub kind: String,
+    pub input: Option<String>,
+    pub output: String,
+    pub created_at: u64,
+}
+/// Content access shared by assist and notes. The owner serializes DB access.
+pub trait SessionStore: Send + Sync {
+    fn segments_since(
+        &self,
+        id: &str,
+        from_ms: u64,
+    ) -> Result<Vec<SegmentWithTranslations>, StoreError>;
+    fn record_assist(&self, assist: &Assist) -> Result<(), StoreError>;
+}
+/// Cloned handles retain finished-session history for notes and assist.
 #[derive(Clone)]
 pub struct HistoryStore {
     db: Arc<Mutex<Connection>>,
@@ -219,6 +245,9 @@ impl HistoryStore {
         if version < 2 {
             db.execute_batch(include_str!("../migrations/002_history_notes.up.sql"))
                 .map_err(failed)?;
+        }
+        if version < 3 {
+            db.execute_batch(include_str!("../migrations/003_history_assists.up.sql")).map_err(failed)?;
         }
         // Only one process holds history.lock, so an active row here outlived a crash.
         db.execute(
@@ -481,4 +510,44 @@ fn sql(value: u64) -> Result<i64, StoreError> {
 fn read_u64(row: &rusqlite::Row, index: usize) -> rusqlite::Result<u64> {
     let value = row.get::<_, i64>(index)?;
     u64::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(index, value))
+}
+
+impl SessionStore for HistoryStore {
+    fn segments_since(
+        &self,
+        id: &str,
+        from_ms: u64,
+    ) -> Result<Vec<SegmentWithTranslations>, StoreError> {
+        let db = self.db()?;
+        let mut query = db.prepare("SELECT id,session_id,source,seq,start_ms,end_ms,lang,text FROM segments WHERE session_id=?1 AND end_ms>=?2 ORDER BY start_ms,seq LIMIT 2001").map_err(failed)?;
+        let segments = query
+            .query_map(params![id, sql(from_ms)?], |r| {
+                Ok(Segment {
+                    id: r.get(0)?,
+                    session_id: r.get(1)?,
+                    source: r.get(2)?,
+                    seq: read_u64(r, 3)?,
+                    start_ms: read_u64(r, 4)?,
+                    end_ms: read_u64(r, 5)?,
+                    lang: r.get(6)?,
+                    text: r.get(7)?,
+                })
+            })
+            .map_err(failed)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+        if segments.len() > 2000 || segments.iter().map(|s| s.text.len()).sum::<usize>() > 120000 {
+            return Err(StoreError {
+                code: "ASSIST_CONTEXT_TOO_LARGE",
+            });
+        }
+        segments.into_iter().map(|segment| {
+            let translations = db.prepare("SELECT target_lang,text FROM translations WHERE segment_id=?1 AND status IN ('ok','same_language') ORDER BY target_lang").map_err(failed)?.query_map([&segment.id],|r|Ok(StoredTranslation {lang:r.get(0)?,text:r.get(1)?})).map_err(failed)?.collect::<Result<Vec<_>,_>>().map_err(failed)?;
+            Ok(SegmentWithTranslations {segment,translations})
+        }).collect()
+    }
+    fn record_assist(&self, a: &Assist) -> Result<(), StoreError> {
+        self.db()?.execute("INSERT INTO assists(id,session_id,kind,input,output,created_at) VALUES (?1,?2,?3,?4,?5,?6)", params![a.id,a.session_id,a.kind,a.input,a.output,sql(a.created_at)?]).map_err(failed)?;
+        Ok(())
+    }
 }

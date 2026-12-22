@@ -36,9 +36,15 @@ export interface Started {
   session_id: string;
   history: 'persistent' | 'ephemeral';
   history_reason: string | null;
+  assist_error?: string | null;
 }
 
+export type AssistEvent =
+  | { type: 'assist.done'; request_id: string; output: { summary: string; points: string[] } }
+  | { type: 'assist.error'; request_id: string; error_code: string };
+
 export type SessionEvent =
+  | AssistEvent
   | { type: 'caption.partial'; segment_tmp_id: string; source: AudioSource; text: string }
   | {
       type: 'caption.final';
@@ -82,4 +88,15 @@ export const tauriSessionApi: SessionApi = {
   switchProvider: (sessionId, kind, profileId) => invoke('session_switch_provider', { sessionId, kind, profileId }),
   consentStatus: (profileIds) => invoke('consent_status', { profileIds }),
   consentAck: (version, profileIds) => invoke('consent_ack', { version, profileIds }),
+};
+
+export interface AssistApi {
+  catchup(sessionId: string, minutes: number, lang: string): Promise<{ request_id: string }>;
+  reply(sessionId: string, intent: string, intentLang: string, targetLang: string): Promise<{ suggestions: string[] }>;
+  copy(text: string): Promise<void>;
+}
+export const tauriAssistApi: AssistApi = {
+  catchup: (sessionId, minutes, lang) => invoke('assist_catchup', { sessionId, minutes, lang }),
+  reply: (sessionId, intent, intentLang, targetLang) => invoke('assist_reply', { sessionId, intent, intentLang, targetLang }),
+  copy: (text) => navigator.clipboard.writeText(text),
 };
