@@ -104,6 +104,15 @@ async fn external_adapter_registers_and_streams_through_trait_objects() {
         .find(|d| d.id == "contract-test")
         .unwrap();
     let init = ProviderInit {
+        models: parley_provider_api::ModelStore::new(
+            std::env::current_dir()
+                .unwrap()
+                .join("output")
+                .join(format!("models-{}", uuid::Uuid::new_v4())),
+        )
+        .unwrap()
+        .for_adapter("test")
+        .unwrap(),
         config: serde_json::json!({}),
         secrets: SecretMap::default(),
         http: ProviderHttp::new(SecretMap::default(), false),

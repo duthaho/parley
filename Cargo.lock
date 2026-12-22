@@ -3412,10 +3412,13 @@ dependencies = [
  "reqwest-websocket",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
  "tungstenite",
+ "url",
+ "uuid",
  "zeroize",
 ]
 

@@ -13,6 +13,7 @@ fn factory_rejects_endpoint_queries_and_fragments() {
         "https://api.deepl.com/v2#",
     ] {
         let result = (descriptor.factory)(ProviderInit {
+            models: parley_provider_api::ModelStore::new(std::env::current_dir().unwrap().join("output").join(format!("models-{}", uuid::Uuid::new_v4()))).unwrap().for_adapter("test").unwrap(),
             config: json!({"endpoint": endpoint}),
             secrets: SecretMap::default(),
             http: fixture::http(),
@@ -29,6 +30,7 @@ fn adapter(endpoint: String) -> Box<dyn Translator> {
         .find(|d| d.id == "deepl")
         .unwrap();
     let ProviderInstance::Translate(adapter) = (descriptor.factory)(ProviderInit {
+            models: parley_provider_api::ModelStore::new(std::env::current_dir().unwrap().join("output").join(format!("models-{}", uuid::Uuid::new_v4()))).unwrap().for_adapter("test").unwrap(),
         config: json!({"endpoint":format!("{endpoint}/v2")}),
         http: fixture::http(),
         secrets: SecretMap::default(),

@@ -17,10 +17,9 @@ pub fn initialize(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         builder.mode(0o700);
     }
     builder.create(&path)?;
-    app.manage(SettingsState(Arc::new(Mutex::new(Settings::open(
-        &path.join("config.db"),
-        Box::new(NativeKeychain),
-    )?))));
+    let settings = Settings::open(&path.join("config.db"), Box::new(NativeKeychain))?;
+    app.manage(settings.models().clone());
+    app.manage(SettingsState(Arc::new(Mutex::new(settings))));
     Ok(())
 }
 fn failed() -> SettingsError {

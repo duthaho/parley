@@ -1,6 +1,7 @@
 //! Descriptor-driven profile service; only explicit response types cross IPC.
 use parley_provider_api::{
-    ProviderDescriptor, ProviderHttp, ProviderInit, ProviderInstance, ProviderKind, SecretMap,
+    ModelStore, ProviderDescriptor, ProviderHttp, ProviderInit, ProviderInstance, ProviderKind,
+    SecretMap,
 };
 use parley_secrets::{CredentialBackend, ProfileSecrets, SecretError, SecretInput};
 use parley_store::profiles::{ConfigError, ProfileRecord, ProfileStore};
@@ -125,17 +126,24 @@ pub struct ProfileView {
 pub struct Settings {
     pub(crate) db: ProfileStore,
     secrets: ProfileSecrets,
+    models: ModelStore,
 }
 impl Settings {
     /// Opens only config.db. It never opens or migrates meeting history.
     pub fn open(path: &Path, backend: Box<dyn CredentialBackend>) -> Result<Self, SettingsError> {
-        Ok(Self::new(ProfileStore::open(path)?, backend))
+        let root = path.parent().ok_or_else(invalid)?.join("models");
+        let models = ModelStore::new(root).map_err(|e| SettingsError { code: e.code() })?;
+        Ok(Self::new(ProfileStore::open(path)?, backend, models))
     }
-    pub fn new(db: ProfileStore, backend: Box<dyn CredentialBackend>) -> Self {
+    pub fn new(db: ProfileStore, backend: Box<dyn CredentialBackend>, models: ModelStore) -> Self {
         Self {
             db,
             secrets: ProfileSecrets::new(backend),
+            models,
         }
+    }
+    pub fn models(&self) -> &ModelStore {
+        &self.models
     }
     pub fn save(&mut self, input: SaveProfile) -> Result<SavedProfile, SettingsError> {
         let descriptor = descriptor(&input.adapter_id)?;
@@ -285,6 +293,10 @@ impl Settings {
             config: profile.config,
             secrets,
             http: http.clone(),
+            models: self
+                .models
+                .for_adapter(d.id)
+                .map_err(|e| SettingsError { code: e.code() })?,
         })
         .map_err(|e| SettingsError { code: e.code() })?;
         let actual_kind = match &instance {

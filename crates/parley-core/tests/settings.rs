@@ -96,6 +96,7 @@ fn service() -> Settings {
     Settings::new(
         ProfileStore::from_connection(Connection::open_in_memory().unwrap()).unwrap(),
         Box::new(Fake::default()),
+        model_store(),
     )
 }
 #[test]
@@ -175,6 +176,7 @@ fn unavailable_keychain_keeps_config_but_requires_explicit_ram_opt_in() {
     let mut settings = Settings::new(
         ProfileStore::from_connection(Connection::open_in_memory().unwrap()).unwrap(),
         Box::new(Unavailable),
+        model_store(),
     );
     let saved = settings.save(input("ok")).unwrap();
     assert_eq!(saved.secret_error, Some("KEYCHAIN_UNAVAILABLE"));
@@ -593,4 +595,37 @@ fn config_v3_upgrade_keeps_profiles_and_requires_new_glossary_consent() {
     assert!(settings.consent_ack(CONSENT_VERSION, &ids).unwrap().acked);
     drop(settings);
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+fn model_store() -> ModelStore {
+    ModelStore::new(
+        std::env::current_dir()
+            .unwrap()
+            .join("output")
+            .join(uuid::Uuid::new_v4().to_string()),
+    )
+    .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn preparing_provider_tightens_existing_model_namespace() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::current_dir()
+        .unwrap()
+        .join("output")
+        .join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(&root).unwrap();
+    let mut settings = Settings::open(&root.join("config.db"), Box::new(Fake::default())).unwrap();
+    let namespace = root.join("models/settings-test");
+    std::fs::create_dir(&namespace).unwrap();
+    std::fs::set_permissions(&namespace, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let id = settings.save(input("ok")).unwrap().id;
+    settings.prepare(&id).unwrap();
+    assert_eq!(
+        std::fs::metadata(&namespace).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    drop(settings);
+    std::fs::remove_dir_all(root).unwrap();
 }

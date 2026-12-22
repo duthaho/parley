@@ -18,6 +18,7 @@ pub enum ProviderErrorKind {
     InvalidConfig,
     QuotaExceeded,
     Provider,
+    ModelNotReady,
 }
 
 impl ProviderError {
@@ -39,6 +40,7 @@ impl ProviderError {
             ProviderErrorKind::InvalidConfig => "PROVIDER_CONFIG_INVALID",
             ProviderErrorKind::QuotaExceeded => "PROVIDER_QUOTA",
             ProviderErrorKind::Provider => "PROVIDER_ERROR",
+            ProviderErrorKind::ModelNotReady => "PROVIDER_MODEL_DOWNLOADING",
         }
     }
 }
