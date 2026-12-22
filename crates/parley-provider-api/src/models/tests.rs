@@ -123,6 +123,13 @@ fn redirect_hosts() {
     }
 }
 async fn server(response: &'static str) -> (Url, Arc<AtomicUsize>, JoinHandle<()>) {
+    // This fixture serves exactly one response per socket. Advertise closure
+    // so redirect tests cannot race reqwest's keep-alive connection reuse.
+    let response = if response.to_ascii_lowercase().contains("connection: close") {
+        response.to_owned()
+    } else {
+        response.replacen("\r\n\r\n", "\r\nConnection: close\r\n\r\n", 1)
+    };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = Url::parse(&format!("http://{}/model", listener.local_addr().unwrap())).unwrap();
     let count = Arc::new(AtomicUsize::new(0));
