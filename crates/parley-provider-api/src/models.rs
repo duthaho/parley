@@ -555,11 +555,18 @@ pub fn private_directory(path: &Path) -> Result<(), ProviderError> {
         // Build a fresh DACL with inheritance disabled and only the current SID.
         // Passing the path in the child environment avoids script interpolation.
         let status = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command",
-                "$ErrorActionPreference='Stop'; $sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User; $acl=New-Object System.Security.AccessControl.DirectorySecurity; $acl.SetOwner($sid); $acl.SetAccessRuleProtection($true,$false); $rule=New-Object System.Security.AccessControl.FileSystemAccessRule($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow'); $acl.AddAccessRule($rule); Set-Acl -LiteralPath $env:PARLEY_MODEL_DIRECTORY -AclObject $acl"])
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                include_str!("models/windows-acl.ps1"),
+            ])
             .creation_flags(0x08000000) // CREATE_NO_WINDOW for the desktop process
-            .env("PARLEY_MODEL_DIRECTORY", path).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-            .status().map_err(|_| io_error())?;
+            .env("PARLEY_MODEL_DIRECTORY", path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map_err(|_| io_error())?;
         if !status.success() {
             return Err(io_error());
         }

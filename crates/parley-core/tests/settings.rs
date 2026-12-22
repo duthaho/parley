@@ -629,3 +629,37 @@ fn preparing_provider_tightens_existing_model_namespace() {
     drop(settings);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_model_directory_acl_has_only_current_user() {
+    // Exercise the actual ACL script separately from the redacted provider error
+    // boundary, so a failing platform operation has a useful regression signal.
+    let root = std::env::current_dir()
+        .unwrap()
+        .join("output")
+        .join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(&root).unwrap();
+    let script = concat!(
+        include_str!("../../parley-provider-api/src/models/windows-acl.ps1"),
+        "\n",
+        "$actual=Get-Acl -LiteralPath $env:PARLEY_MODEL_DIRECTORY; if (!$actual.AreAccessRulesProtected -or $actual.Access.Count -ne 1 -or $actual.Access[0].IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) { throw 'Model directory ACL is not private' }"
+    );
+    let output = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("PARLEY_MODEL_DIRECTORY", &root)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .replace(root.to_string_lossy().as_ref(), "<model-directory>");
+    let stderr = if let Ok(profile) = std::env::var("USERPROFILE") {
+        stderr.replace(&profile, "<user-profile>")
+    } else {
+        stderr
+    };
+    assert!(
+        output.status.success(),
+        "Windows ACL script failed: {stderr}"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
