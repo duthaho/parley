@@ -221,4 +221,96 @@ mod tests {
         assert_eq!(&bytes[40..44], &6u32.to_le_bytes());
         assert_eq!(&bytes[44..], &[255, 127, 1, 128, 0, 0]);
     }
+
+    #[tokio::test]
+    async fn close_and_drop_cancel_in_flight_recognition() {
+        use std::sync::Arc;
+        use tokio::sync::Notify;
+        struct Cancelled(Arc<Notify>);
+        impl Drop for Cancelled {
+            fn drop(&mut self) {
+                self.0.notify_one();
+            }
+        }
+        for explicit_close in [true, false] {
+            let started = Arc::new(Notify::new());
+            let cancelled = Arc::new(Notify::new());
+            let notify_started = started.clone();
+            let notify_cancelled = cancelled.clone();
+            let mut stream = open(options(), move |_| {
+                let started = notify_started.clone();
+                let cancelled = notify_cancelled.clone();
+                async move {
+                    let _guard = Cancelled(cancelled);
+                    started.notify_one();
+                    std::future::pending().await
+                }
+            })
+            .unwrap();
+            for _ in 0..250 {
+                stream
+                    .send(AudioFrame::new([0.5; 320]).unwrap())
+                    .await
+                    .unwrap();
+            }
+            tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
+                .await
+                .unwrap();
+            if explicit_close {
+                stream.close().await.unwrap();
+            } else {
+                drop(stream);
+            }
+            tokio::time::timeout(std::time::Duration::from_secs(5), cancelled.notified())
+                .await
+                .expect("recognition must be cancelled when its stream is closed or dropped");
+        }
+    }
+
+    #[tokio::test]
+    async fn stalled_recognition_reports_queue_overflow_without_blocking() {
+        use std::sync::Arc;
+        use tokio::sync::Notify;
+        let started = Arc::new(Notify::new());
+        let notify_started = started.clone();
+        let mut stream = open(options(), move |_| {
+            let started = notify_started.clone();
+            async move {
+                started.notify_one();
+                std::future::pending().await
+            }
+        })
+        .unwrap();
+        for _ in 0..250 {
+            stream
+                .send(AudioFrame::new([0.5; 320]).unwrap())
+                .await
+                .unwrap();
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
+            .await
+            .unwrap();
+        let mut accepted = 0;
+        let error = loop {
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                stream.send(AudioFrame::new([0.5; 320]).unwrap()),
+            )
+            .await
+            .expect("full queue must not block capture");
+            match result {
+                Ok(()) => {
+                    accepted += 1;
+                    assert!(accepted <= 1500, "queued audio must not exceed 30 seconds");
+                }
+                Err(error) => break error,
+            }
+        };
+        assert!(accepted > 0);
+        assert_eq!(error.code(), "PROVIDER_NETWORK");
+        assert!(error.retryable);
+        // EOF must report failure too when it cannot be queued.
+        assert!(stream.finish().await.is_err());
+        stream.close().await.unwrap();
+    }
 }
