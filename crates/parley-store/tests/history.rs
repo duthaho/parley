@@ -1,0 +1,209 @@
+use parley_secrets::{CredentialBackend, SecretError};
+use parley_store::history::{HistoryStore, Segment};
+use std::{collections::BTreeMap, sync::Mutex};
+use zeroize::Zeroizing;
+
+#[derive(Default)]
+struct Vault(Mutex<BTreeMap<String, String>>);
+impl CredentialBackend for Vault {
+    fn read(&self, id: &str) -> Result<Zeroizing<String>, SecretError> {
+        self.0
+            .lock()
+            .unwrap()
+            .get(id)
+            .cloned()
+            .map(Zeroizing::new)
+            .ok_or(SecretError::Missing)
+    }
+    fn write(&self, id: &str, value: &str) -> Result<(), SecretError> {
+        self.0.lock().unwrap().insert(id.into(), value.into());
+        Ok(())
+    }
+    fn delete(&self, id: &str) -> Result<(), SecretError> {
+        self.0.lock().unwrap().remove(id);
+        Ok(())
+    }
+}
+struct Locked;
+impl CredentialBackend for Locked {
+    fn read(&self, _: &str) -> Result<Zeroizing<String>, SecretError> {
+        Err(SecretError::Locked)
+    }
+    fn write(&self, _: &str, _: &str) -> Result<(), SecretError> {
+        panic!("must not write")
+    }
+    fn delete(&self, _: &str) -> Result<(), SecretError> {
+        panic!("must not delete")
+    }
+}
+fn directory() -> std::path::PathBuf {
+    directory_at(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    )
+}
+fn directory_at(timestamp: u128) -> std::path::PathBuf {
+    // Windows can return the same clock tick to parallel tests. Never let
+    // fixtures share a database or remove another test's directory.
+    static NEXT_DIRECTORY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let sequence = NEXT_DIRECTORY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let p = std::env::current_dir()
+        .unwrap()
+        .join("output")
+        .join(format!(
+            "history-{}-{}-{}",
+            std::process::id(),
+            timestamp,
+            sequence
+        ));
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::create_dir(&p).unwrap();
+    p
+}
+#[test]
+fn fixture_directories_are_unique_when_clock_does_not_advance() {
+    let first = directory_at(0);
+    let second = directory_at(0);
+    std::fs::remove_dir_all(&first).unwrap();
+    if second != first {
+        std::fs::remove_dir_all(&second).unwrap();
+    }
+    assert_ne!(first, second);
+}
+#[test]
+fn sqlcipher_reopens_with_vault_key_and_fails_closed_on_missing_or_wrong_key() {
+    let dir = directory();
+    let vault = Vault::default();
+    let store = HistoryStore::open(&dir, &vault).unwrap();
+    assert_eq!(store.status().mode, "persistent");
+    store.begin("session", 1, "[\"en\"]", "vi").unwrap();
+    store
+        .append(&Segment {
+            id: "segment".into(),
+            session_id: "session".into(),
+            source: "remote".into(),
+            seq: 1,
+            start_ms: 1,
+            end_ms: 20,
+            lang: Some("en".into()),
+            text: "private-transcript-marker-254".into(),
+        })
+        .unwrap();
+    store
+        .translation("segment", "vi", Some("xin chào"), "ok", "test")
+        .unwrap();
+    store.end("session", 100).unwrap();
+    drop(store);
+    let bytes = std::fs::read(dir.join("history.db")).unwrap();
+    assert!(
+        !bytes
+            .windows(29)
+            .any(|b| b == b"private-transcript-marker-254")
+    );
+    assert!(!bytes.starts_with(b"SQLite format 3"));
+    let raw = rusqlite::Connection::open(dir.join("history.db")).unwrap();
+    assert!(
+        raw.query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0))
+            .is_err()
+    );
+    drop(raw);
+    assert_eq!(
+        HistoryStore::open(&dir, &vault)
+            .unwrap()
+            .segments("session")
+            .unwrap()[0]
+            .text,
+        "private-transcript-marker-254"
+    );
+    let previous = std::fs::read(dir.join("history.db")).unwrap();
+    let missing = Vault::default();
+    let store = HistoryStore::open(&dir, &missing).unwrap();
+    assert_eq!(store.status().reason, Some("STORE_KEY_MISSING"));
+    assert!(missing.0.lock().unwrap().is_empty());
+    drop(store);
+    assert_eq!(std::fs::read(dir.join("history.db")).unwrap(), previous);
+    missing.write("db-key", &"ab".repeat(32)).unwrap();
+    assert_eq!(
+        HistoryStore::open(&dir, &missing).unwrap().status().reason,
+        Some("STORE_KEY_MISMATCH")
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(dir.join("history.db"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+#[test]
+fn locked_vault_runs_same_schema_in_memory_without_creating_history_file() {
+    let dir = directory();
+    let store = HistoryStore::open(&dir, &Locked).unwrap();
+    assert_eq!(store.status().reason, Some("KEYCHAIN_LOCKED"));
+    store.begin("ephemeral", 1, "[]", "vi").unwrap();
+    assert!(!dir.join("history.db").exists());
+    drop(store);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+#[test]
+fn isolated_history_migration_up_down_up() {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!("../migrations/001_history.up.sql"))
+        .unwrap();
+    db.execute_batch(include_str!("../migrations/001_history.down.sql"))
+        .unwrap();
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+            .unwrap(),
+        0
+    );
+    db.execute_batch(include_str!("../migrations/001_history.up.sql"))
+        .unwrap();
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn existing_history_path_without_key_never_generates_replacement_key() {
+    let dir = directory();
+    std::fs::create_dir(dir.join("history.db")).unwrap();
+    // A present path is never treated as first-run: preserve it and do not mint a key.
+    let vault = Vault::default();
+    let store = HistoryStore::open(&dir, &vault).unwrap();
+    assert_eq!(store.status().reason, Some("STORE_KEY_MISSING"));
+    assert!(vault.0.lock().unwrap().is_empty());
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn newer_reader_requirement_is_rejected_before_migration_writes() {
+    let dir = directory();
+    let vault = Vault::default();
+    drop(HistoryStore::open(&dir, &vault).unwrap());
+    let db = rusqlite::Connection::open(dir.join("history.db")).unwrap();
+    let key = vault.read("db-key").unwrap();
+    db.execute_batch(&format!("PRAGMA key=\"x'{}'\";", key.as_str()))
+        .unwrap();
+    db.execute_batch("UPDATE meta SET value='2' WHERE key='min_reader_version'; PRAGMA user_version=2; PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+    drop(db);
+    let before = std::fs::read(dir.join("history.db")).unwrap();
+    assert_eq!(
+        HistoryStore::open(&dir, &vault).unwrap().status().reason,
+        Some("STORE_MIGRATION_FAILED")
+    );
+    assert_eq!(std::fs::read(dir.join("history.db")).unwrap(), before);
+    std::fs::remove_dir_all(dir).unwrap();
+}

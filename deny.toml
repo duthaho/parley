@@ -16,6 +16,13 @@ allow = [
 [licenses.private]
 ignore = true
 
+# DUTH-288: duthaho approved the bundled SQLCipher license combination for
+# encrypted transcript storage. Scope blessing/WTFPL to sqlcipher-src only;
+# neither license is approved for other crates.
+[[licenses.exceptions]]
+name = "sqlcipher-src"
+allow = ["blessing", "WTFPL"]
+
 # Existing Tauri HTML/CSS parser dependencies. MPL permits commercial use;
 # preserve notices and source availability for covered files when distributing.
 # Keep these exceptions narrow; new copyleft dependencies require review.
@@ -58,7 +65,8 @@ deny = [
   { name = "async-tungstenite", wrappers = ["parley-provider-api", "reqwest-websocket"] },
   { name = "tokio-tungstenite", wrappers = ["parley-provider-api"] },
   { name = "tungstenite", wrappers = ["parley-provider-api", "reqwest-websocket", "async-tungstenite", "tokio-tungstenite"] },
-  { name = "ureq", wrappers = ["parley-provider-api"] },
+  # ONNX Runtime's build-only binary downloader verifies the pinned archive hash.
+  { name = "ureq", wrappers = ["parley-provider-api", "ort-sys"] },
   { name = "isahc", wrappers = ["parley-provider-api"] },
   { name = "surf", wrappers = ["parley-provider-api"] },
   { name = "curl", wrappers = ["parley-provider-api"] },

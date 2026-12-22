@@ -89,6 +89,8 @@ async function run() {
   localStorage.setItem('parley.locale', params.get('lang') ?? 'en');
   mount(App, { target: document.getElementById('app')!, props: { api } });
   await settle();
+  click('nav button:last-child');
+  await settle();
   click('.profile .actions button:last-child');
   await settle();
   const result: Record<string, unknown> = { viewport: document.documentElement.clientWidth, list: overflowing() };

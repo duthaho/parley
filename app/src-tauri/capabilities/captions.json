@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "captions",
+  "description": "Caption overlay only renders what the main window forwards. No Parley commands, secrets or plugins.",
+  "windows": ["captions"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:event:allow-emit-to",
+    "core:window:allow-hide",
+    "core:window:allow-start-dragging"
+  ]
+}

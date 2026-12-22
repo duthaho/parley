@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 [dependencies]
-rusqlite = { version = "0.44", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled-sqlcipher-vendored-openssl"] }
+parley-secrets = { path = "../parley-secrets" }
+serde.workspace = true
+zeroize = "1.8"
+getrandom = "0.3"
 [lints]
 workspace = true

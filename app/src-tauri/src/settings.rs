@@ -34,7 +34,7 @@ pub fn provider_adapters() -> Vec<AdapterView> {
 }
 
 // Native keychain may show an unlock dialog; keep all blocking work off the UI thread.
-async fn run<T: Send + 'static>(
+pub(crate) async fn run<T: Send + 'static>(
     state: &State<'_, SettingsState>,
     action: impl FnOnce(&mut Settings) -> Result<T, SettingsError> + Send + 'static,
 ) -> Result<T, SettingsError> {

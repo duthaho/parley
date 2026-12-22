@@ -27,6 +27,7 @@ fn failed() -> ConfigError {
 pub struct ProfileStore(Connection);
 impl ProfileStore {
     pub fn open(path: &Path) -> Result<Self, ConfigError> {
+        crate::initialize_sqlcipher().map_err(|_| failed())?;
         let mut options = std::fs::OpenOptions::new();
         options.read(true).write(true).create(true);
         #[cfg(unix)]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-session-set-output-lang"
+description = "Enables the session_set_output_lang command without any pre-configured scope."
+commands.allow = ["session_set_output_lang"]
+
+[[permission]]
+identifier = "deny-session-set-output-lang"
+description = "Denies the session_set_output_lang command without any pre-configured scope."
+commands.deny = ["session_set_output_lang"]
