@@ -34,7 +34,7 @@ inventory::submit! { ProviderDescriptor {
     locality:Locality::Cloud,
     factory:|init| {
         let config:Config=serde_json::from_value(init.config).map_err(|_|invalid())?;
-        if config.endpoint.trim().is_empty() || config.endpoint.len()>2048 { return Err(invalid()); }
+        if config.endpoint.trim().is_empty() || config.endpoint.len()>2048 || config.endpoint.contains(['?','#']) { return Err(invalid()); }
         Ok(ProviderInstance::Translate(Box::new(DeepL {config,http:init.http})))
     }
 } }

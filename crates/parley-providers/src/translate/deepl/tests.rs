@@ -1,4 +1,25 @@
 use super::*;
+
+#[test]
+fn factory_rejects_endpoint_queries_and_fragments() {
+    let descriptor = inventory::iter::<ProviderDescriptor>
+        .into_iter()
+        .find(|descriptor| descriptor.id == "deepl")
+        .unwrap();
+    for endpoint in [
+        "https://api.deepl.com/v2?foo=bar",
+        "https://api.deepl.com/v2#fragment",
+        "https://api.deepl.com/v2?",
+        "https://api.deepl.com/v2#",
+    ] {
+        let result = (descriptor.factory)(ProviderInit {
+            config: json!({"endpoint": endpoint}),
+            secrets: SecretMap::default(),
+            http: fixture::http(),
+        });
+        assert_eq!(result.err().unwrap().code(), "PROVIDER_CONFIG_INVALID");
+    }
+}
 use futures_util::StreamExt;
 #[path = "test_http.rs"]
 mod fixture;
