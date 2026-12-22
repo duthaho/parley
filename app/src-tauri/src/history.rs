@@ -60,6 +60,14 @@ impl Inner {
         }
         Ok(store)
     }
+    /// Reads never re-probe a vault that already failed (no repeated keychain prompts);
+    /// only `session_start` retries, as §3.7.3 specifies.
+    async fn persistent(&mut self, app: &AppHandle) -> Result<Option<HistoryStore>, SessionError> {
+        if self.persistent.is_none() && self.reason.is_none() {
+            self.open(app).await?;
+        }
+        Ok(self.persistent.clone())
+    }
     pub fn keep_ephemeral(&mut self, session_id: &str, store: &HistoryStore) {
         if let Some((old, _)) = self.ephemeral.take() {
             self.notes.remove(&old);
@@ -78,10 +86,10 @@ impl Inner {
         {
             return Ok((store.clone(), true));
         }
-        let store = self.open(app).await?;
-        if store.status().mode != "persistent" {
-            return Err(error("SESSION_NOT_FOUND"));
-        }
+        let store = self
+            .persistent(app)
+            .await?
+            .ok_or(error("SESSION_NOT_FOUND"))?;
         Ok((store, false))
     }
     pub fn start_notes(
@@ -153,7 +161,7 @@ pub async fn session_list(
     history: State<'_, HistoryState>,
 ) -> Result<HistoryList, SessionError> {
     let mut inner = history.lock().await;
-    let store = inner.open(&app).await?;
+    let store = inner.persistent(&app).await?;
     let mut sessions = Vec::new();
     if let Some((_, ephemeral)) = &inner.ephemeral {
         sessions.extend(
@@ -166,7 +174,7 @@ pub async fn session_list(
                 }),
         );
     }
-    if store.status().mode == "persistent" {
+    if let Some(store) = &store {
         sessions.extend(store.sessions()?.into_iter().map(|summary| HistoryEntry {
             summary,
             ephemeral: false,
@@ -174,7 +182,11 @@ pub async fn session_list(
     }
     sessions.sort_by_key(|s| std::cmp::Reverse(s.summary.started_at));
     Ok(HistoryList {
-        mode: store.status().mode,
+        mode: if store.is_some() {
+            "persistent"
+        } else {
+            "ephemeral"
+        },
         reason: inner.reason,
         sessions,
     })
