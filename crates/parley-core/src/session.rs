@@ -92,6 +92,13 @@ pub enum Event {
     Ended { ended_at: u64 },
     #[serde(rename = "session.error")]
     Error { error_code: &'static str },
+    #[serde(rename = "notes.ready")]
+    NotesReady { session_id: String },
+    #[serde(rename = "notes.error")]
+    NotesFailed {
+        session_id: String,
+        error_code: &'static str,
+    },
 }
 pub type EventSink = Arc<dyn Fn(Event) -> bool + Send + Sync>;
 pub struct Source {
