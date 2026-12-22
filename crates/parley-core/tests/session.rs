@@ -737,14 +737,14 @@ async fn switch_to_unconfirmed_destination_is_refused_before_any_contact() {
 }
 
 struct Assistant {
-    release: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Semaphore>,
     entered: Arc<AtomicUsize>,
 }
 #[async_trait]
 impl ChatModel for Assistant {
     async fn complete(&self, req: ChatRequest) -> Result<ChatStream, ProviderError> {
         self.entered.fetch_add(1, Ordering::Relaxed);
-        self.release.notified().await;
+        self.release.acquire().await.unwrap().forget();
         let text = if req.json_schema.unwrap()["properties"]
             .get("suggestions")
             .is_some()
@@ -796,7 +796,7 @@ async fn assist_is_bounded_and_captions_continue_while_llm_waits() {
         handle.reply(" ".into(), None, None).await.unwrap_err().code,
         "ASSIST_INPUT_INVALID"
     );
-    let release = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
     let entered = Arc::new(AtomicUsize::new(0));
     handle
         .configure_llm(Arc::new(Assistant {
@@ -831,7 +831,7 @@ async fn assist_is_bounded_and_captions_continue_while_llm_waits() {
     })
     .await;
     assert_eq!(entered.load(Ordering::Relaxed), 2);
-    release.notify_waiters();
+    release.add_permits(2);
     wait(&events,|e|e.iter().filter(|e|matches!(e,Event::AssistDone {request_id,..} if request_id==&first || request_id==&second)).count()==2).await;
     let reply_handle = handle.clone();
     let reply = tokio::spawn(async move { reply_handle.reply("Agree".into(), None, None).await });
@@ -842,7 +842,7 @@ async fn assist_is_bounded_and_captions_continue_while_llm_waits() {
     })
     .await
     .unwrap();
-    release.notify_waiters();
+    release.add_permits(1);
     assert_eq!(reply.await.unwrap().unwrap()["suggestions"][0], "Yes");
     let abandoned = handle.catchup(3, en.clone()).await.unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(1), async {
@@ -857,7 +857,7 @@ async fn assist_is_bounded_and_captions_continue_while_llm_waits() {
         handle.catchup(3, en).await.unwrap_err().code,
         "SESSION_NOT_FOUND"
     );
-    release.notify_waiters();
+    release.add_permits(1);
     assert!(
         !events
             .lock()
