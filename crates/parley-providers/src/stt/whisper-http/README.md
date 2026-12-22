@@ -42,8 +42,8 @@ vocabulary is unsupported. Health check transcribes 100 ms of generated silence.
 
 `tests.rs` runs both wire protocols through registered trait objects with fake
 servers, including optional auth, malformed output, errors and LAN rejection.
-`segment.rs` is deliberately adapter-owned (also used independently inside Azure)
-to preserve AC12 without changing shared code. Run
+`segment.rs` is deliberately adapter-owned to preserve AC12 without changing
+shared code. Azure uses a separate streaming worker. Run
 `cargo test -p parley-providers -p parley-provider-api --locked` for these tests
 and the common contracts/transport suite. Real-server quality and latency are
 validated later in DUTH-251/DUTH-262.
