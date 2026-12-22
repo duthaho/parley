@@ -1,8 +1,11 @@
 //! SQLCipher history, with the identical schema in memory when the vault fails.
 use parley_secrets::{CredentialBackend, SecretError};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::{Arc, Mutex, MutexGuard},
+};
 use zeroize::Zeroizing;
 
 #[derive(Clone, Debug, Serialize)]
@@ -31,8 +34,41 @@ pub struct Segment {
     pub lang: Option<String>,
     pub text: String,
 }
+#[derive(Clone, Serialize)]
+pub struct SessionSummary {
+    pub session_id: String,
+    pub title: Option<String>,
+    pub started_at: u64,
+    pub ended_at: Option<u64>,
+    pub status: String,
+    pub meeting_langs: Vec<String>,
+    pub output_lang: String,
+    pub segment_count: u64,
+    pub has_notes: bool,
+}
+#[derive(Clone, Serialize)]
+pub struct SegmentTranslation {
+    pub lang: String,
+    pub text: Option<String>,
+    pub status: String,
+}
+#[derive(Clone, Serialize)]
+pub struct TranscriptLine {
+    #[serde(flatten)]
+    pub segment: Segment,
+    pub translations: Vec<SegmentTranslation>,
+}
+pub struct StoredNotes {
+    pub schema_version: u32,
+    pub content: String,
+    pub adapter_id: String,
+    pub created_at: u64,
+}
+/// Cloned handles share one connection, so a finished session stays readable
+/// (history, notes, export) after its pipeline has stopped.
+#[derive(Clone)]
 pub struct HistoryStore {
-    db: Connection,
+    db: Arc<Mutex<Connection>>,
     status: HistoryStatus,
 }
 impl HistoryStore {
@@ -174,11 +210,27 @@ impl HistoryStore {
             }
         }
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON; PRAGMA temp_store=MEMORY; PRAGMA journal_mode=WAL;").map_err(failed)?;
-        if version == 0 {
+        if version < 1 {
             db.execute_batch(include_str!("../migrations/001_history.up.sql"))
                 .map_err(failed)?;
         }
-        Ok(Self { db, status })
+        if version < 2 {
+            db.execute_batch(include_str!("../migrations/002_history_notes.up.sql"))
+                .map_err(failed)?;
+        }
+        // Only one process holds history.lock, so an active row here outlived a crash.
+        db.execute(
+            "UPDATE sessions SET status='interrupted' WHERE status='active'",
+            [],
+        )
+        .map_err(failed)?;
+        Ok(Self {
+            db: Arc::new(Mutex::new(db)),
+            status,
+        })
+    }
+    fn db(&self) -> Result<MutexGuard<'_, Connection>, StoreError> {
+        self.db.lock().map_err(failed)
     }
     pub fn status(&self) -> HistoryStatus {
         self.status.clone()
@@ -190,12 +242,12 @@ impl HistoryStore {
         langs: &str,
         target: &str,
     ) -> Result<(), StoreError> {
-        self.db.execute("INSERT INTO sessions(id,started_at,status,meeting_langs,output_lang,app_version) VALUES (?1,?2,'active',?3,?4,?5)",
+        self.db()?.execute("INSERT INTO sessions(id,started_at,status,meeting_langs,output_lang,app_version) VALUES (?1,?2,'active',?3,?4,?5)",
             params![id,sql(started_at)?,langs,target,env!("CARGO_PKG_VERSION")]).map_err(failed)?;
         Ok(())
     }
     pub fn append(&self, s: &Segment) -> Result<(), StoreError> {
-        self.db.execute("INSERT INTO segments(id,session_id,source,seq,start_ms,end_ms,lang,text,lang_origin) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'provider')",
+        self.db()?.execute("INSERT INTO segments(id,session_id,source,seq,start_ms,end_ms,lang,text,lang_origin) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'provider')",
             params![s.id,s.session_id,s.source,sql(s.seq)?,sql(s.start_ms)?,sql(s.end_ms)?,s.lang,s.text]).map_err(failed)?;
         Ok(())
     }
@@ -207,7 +259,7 @@ impl HistoryStore {
         status: &str,
         adapter: &str,
     ) -> Result<(), StoreError> {
-        self.db.execute("INSERT INTO translations VALUES (?1,?2,?3,?4,?5,unixepoch()*1000) ON CONFLICT(segment_id,target_lang) DO UPDATE SET text=excluded.text,status=excluded.status,adapter_id=excluded.adapter_id,created_at=excluded.created_at",
+        self.db()?.execute("INSERT INTO translations VALUES (?1,?2,?3,?4,?5,unixepoch()*1000) ON CONFLICT(segment_id,target_lang) DO UPDATE SET text=excluded.text,status=excluded.status,adapter_id=excluded.adapter_id,created_at=excluded.created_at",
             params![id,lang,text,status,adapter]).map_err(failed)?;
         Ok(())
     }
@@ -219,7 +271,7 @@ impl HistoryStore {
         profile: &str,
         at: u64,
     ) -> Result<(), StoreError> {
-        self.db
+        self.db()?
             .execute(
                 "INSERT INTO session_providers VALUES (?1,?2,?3,?4,?5)",
                 params![id, kind, adapter, profile, sql(at)?],
@@ -235,7 +287,7 @@ impl HistoryStore {
         to: u64,
         reason: &str,
     ) -> Result<(), StoreError> {
-        self.db
+        self.db()?
             .execute(
                 "INSERT INTO gaps VALUES (?1,?2,?3,?4,?5)",
                 params![id, source, sql(from)?, sql(to)?, reason],
@@ -244,7 +296,7 @@ impl HistoryStore {
         Ok(())
     }
     pub fn target(&self, id: &str, target: &str) -> Result<(), StoreError> {
-        self.db
+        self.db()?
             .execute(
                 "UPDATE sessions SET output_lang=?2 WHERE id=?1",
                 params![id, target],
@@ -253,21 +305,154 @@ impl HistoryStore {
         Ok(())
     }
     pub fn end(&self, id: &str, at: u64) -> Result<(), StoreError> {
-        self.db
-            .execute(
-                "UPDATE sessions SET status='ended',ended_at=?2 WHERE id=?1",
-                params![id, sql(at)?],
-            )
-            .map_err(failed)?;
-        self.db
-            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        let db = self.db()?;
+        db.execute(
+            "UPDATE sessions SET status='ended',ended_at=?2 WHERE id=?1",
+            params![id, sql(at)?],
+        )
+        .map_err(failed)?;
+        db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
             .map_err(failed)?;
         Ok(())
     }
     pub fn segments(&self, id: &str) -> Result<Vec<Segment>, StoreError> {
-        self.db.prepare("SELECT id,session_id,source,seq,start_ms,end_ms,lang,text FROM segments WHERE session_id=?1 ORDER BY seq").map_err(failed)?
+        self.db()?.prepare("SELECT id,session_id,source,seq,start_ms,end_ms,lang,text FROM segments WHERE session_id=?1 ORDER BY seq").map_err(failed)?
             .query_map([id], |r| Ok(Segment { id:r.get(0)?,session_id:r.get(1)?,source:r.get(2)?,seq:read_u64(r,3)?,start_ms:read_u64(r,4)?,end_ms:read_u64(r,5)?,lang:r.get(6)?,text:r.get(7)? })).map_err(failed)?
             .collect::<Result<_,_>>().map_err(failed)
+    }
+    pub fn sessions(&self) -> Result<Vec<SessionSummary>, StoreError> {
+        self.summaries("", [])
+    }
+    pub fn session(&self, id: &str) -> Result<SessionSummary, StoreError> {
+        self.summaries("WHERE s.id=?1", [id])?
+            .pop()
+            .ok_or(StoreError {
+                code: "SESSION_NOT_FOUND",
+            })
+    }
+    fn summaries<P: rusqlite::Params>(
+        &self,
+        filter: &str,
+        args: P,
+    ) -> Result<Vec<SessionSummary>, StoreError> {
+        let db = self.db()?;
+        let mut statement = db
+            .prepare(&format!(
+                "SELECT s.id,s.title,s.started_at,s.ended_at,s.status,s.meeting_langs,s.output_lang,\
+                 (SELECT count(*) FROM segments g WHERE g.session_id=s.id),\
+                 EXISTS(SELECT 1 FROM notes n WHERE n.session_id=s.id) \
+                 FROM sessions s {filter} ORDER BY s.started_at DESC,s.id"
+            ))
+            .map_err(failed)?;
+        statement
+            .query_map(args, |r| {
+                let langs: String = r.get(5)?;
+                Ok(SessionSummary {
+                    session_id: r.get(0)?,
+                    title: r.get(1)?,
+                    started_at: read_u64(r, 2)?,
+                    ended_at: r
+                        .get::<_, Option<i64>>(3)?
+                        .map(|v| u64::try_from(v).unwrap_or_default()),
+                    status: r.get(4)?,
+                    meeting_langs: serde_json::from_str(&langs).unwrap_or_default(),
+                    output_lang: r.get(6)?,
+                    segment_count: read_u64(r, 7)?,
+                    has_notes: r.get(8)?,
+                })
+            })
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+    pub fn transcript(&self, id: &str) -> Result<Vec<TranscriptLine>, StoreError> {
+        let segments = self.segments(id)?;
+        let db = self.db()?;
+        let mut statement = db
+            .prepare(
+                "SELECT t.segment_id,t.target_lang,t.text,t.status FROM translations t \
+                 JOIN segments g ON g.id=t.segment_id WHERE g.session_id=?1 ORDER BY t.created_at",
+            )
+            .map_err(failed)?;
+        let mut translations: std::collections::HashMap<String, Vec<SegmentTranslation>> =
+            std::collections::HashMap::new();
+        for row in statement
+            .query_map([id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    SegmentTranslation {
+                        lang: r.get(1)?,
+                        text: r.get(2)?,
+                        status: r.get(3)?,
+                    },
+                ))
+            })
+            .map_err(failed)?
+        {
+            let (segment, translation) = row.map_err(failed)?;
+            translations.entry(segment).or_default().push(translation);
+        }
+        Ok(segments
+            .into_iter()
+            .map(|segment| TranscriptLine {
+                translations: translations.remove(&segment.id).unwrap_or_default(),
+                segment,
+            })
+            .collect())
+    }
+    pub fn put_notes(&self, id: &str, notes: &StoredNotes) -> Result<(), StoreError> {
+        self.db()?
+            .execute(
+                "INSERT INTO notes VALUES (?1,?2,?3,?4,?5) ON CONFLICT(session_id) DO UPDATE SET \
+                 schema_version=excluded.schema_version,content=excluded.content,\
+                 adapter_id=excluded.adapter_id,created_at=excluded.created_at",
+                params![
+                    id,
+                    notes.schema_version,
+                    notes.content,
+                    notes.adapter_id,
+                    sql(notes.created_at)?
+                ],
+            )
+            .map_err(failed)?;
+        Ok(())
+    }
+    pub fn notes(&self, id: &str) -> Result<Option<StoredNotes>, StoreError> {
+        self.db()?
+            .query_row(
+                "SELECT schema_version,content,adapter_id,created_at FROM notes WHERE session_id=?1",
+                [id],
+                |r| {
+                    Ok(StoredNotes {
+                        schema_version: r.get(0)?,
+                        content: r.get(1)?,
+                        adapter_id: r.get(2)?,
+                        created_at: read_u64(r, 3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(failed)
+    }
+    /// Cascade, then truncate the WAL so no copy of the freed pages stays in it.
+    /// `secure_delete=ON` has already zeroed the freed pages in the main file.
+    pub fn delete_session(&self, id: &str) -> Result<(), StoreError> {
+        let db = self.db()?;
+        let deleted = db
+            .execute("DELETE FROM sessions WHERE id=?1", [id])
+            .map_err(failed)?;
+        if deleted == 0 {
+            return Err(StoreError {
+                code: "SESSION_NOT_FOUND",
+            });
+        }
+        let busy: i64 = db
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))
+            .map_err(failed)?;
+        if busy != 0 {
+            return Err(failed("checkpoint busy"));
+        }
+        Ok(())
     }
 }
 fn valid_key(key: &str) -> bool {
