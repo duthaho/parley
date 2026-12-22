@@ -204,3 +204,12 @@ async fn invalid_audio_options_are_rejected_before_network() {
     opts.vocabulary.push("term".into());
     assert!(adapter.open_stream(opts).await.is_err());
 }
+
+#[test]
+fn ac12_second_cloud_stt_supports_streaming() {
+    let provider = adapter("https://eastus.stt.speech.microsoft.com/speech/recognition/conversation/cognitiveservices/v1".into());
+    assert!(
+        matches!(provider.capabilities().mode, SttMode::Streaming),
+        "AC12 requires two cloud streaming STT providers; Azure must not be segmented REST"
+    );
+}
