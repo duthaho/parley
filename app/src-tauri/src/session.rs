@@ -9,6 +9,8 @@ use parley_provider_api::{AudioSource, LanguageTag, ProviderKind};
 use parley_store::history::HistoryStore;
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::Arc};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use tauri::Manager;
 use tauri::{State, ipc::Channel};
 
 pub struct Active {
@@ -62,6 +64,15 @@ pub struct Started {
 fn error(code: &'static str) -> SessionError {
     SessionError { code }
 }
+/// Enable before the first LLM session exposes the assist UI. Keep it enabled
+/// for the rest of this window's lifetime, including ended-session results.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn protect_assist_window(app: &tauri::AppHandle) -> Result<(), SessionError> {
+    app.get_webview_window("main")
+        .ok_or(error("ASSIST_WINDOW_PROTECTION_FAILED"))?
+        .set_content_protected(true)
+        .map_err(|_| error("ASSIST_WINDOW_PROTECTION_FAILED"))
+}
 async fn prepare(
     settings: &State<'_, SettingsState>,
     id: String,
@@ -107,6 +118,10 @@ pub async fn session_start(
         .acked;
     if !consent_acked {
         return Err(error("CONSENT_REQUIRED"));
+    }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    if input.llm_profile_id.is_some() {
+        protect_assist_window(&app)?;
     }
     let stt = prepare(&settings, input.stt_profile_id).await?;
     let translate = prepare(&settings, input.translate_profile_id).await?;
