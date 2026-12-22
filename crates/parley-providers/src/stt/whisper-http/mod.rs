@@ -37,7 +37,7 @@ inventory::submit! {ProviderDescriptor {
     id:"whisper-http",kind:ProviderKind::Stt,
     display_name:LocalizedText {en:"Whisper HTTP server",vi:"Máy chủ Whisper HTTP"},
     config_schema:schema,secret_fields:&[SecretField {id:"api_key",label:LocalizedText {en:"API key (optional)",vi:"API key (tùy chọn)"},required:false}],
-    locality:Locality::Local,
+    locality:Locality::Cloud,
     factory:|init| {
         let config:Config=serde_json::from_value(init.config).map_err(|_|invalid())?;
         if config.endpoint.is_empty() || config.endpoint.len()>2048 || config.endpoint.contains(['?','#']) || config.model.trim().is_empty() || config.model.len()>120 {return Err(invalid());}

@@ -1,6 +1,10 @@
 # Whisper HTTP
 
-`whisper-http` registers a local STT provider with two server dialects:
+`whisper-http` registers an HTTP STT provider with two server dialects.
+Its descriptor uses `Locality::Cloud` because the configured server can be on
+loopback, another LAN machine, or a hosted service. Remote endpoints send meeting
+audio off this machine. The cloud label remains even for loopback configurations;
+check the endpoint before starting a meeting.
 
 ```json
 {

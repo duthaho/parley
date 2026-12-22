@@ -1,5 +1,14 @@
 use super::*;
 
+#[test]
+fn descriptor_marks_arbitrary_server_endpoints_as_cloud() {
+    let descriptor = inventory::iter::<ProviderDescriptor>
+        .into_iter()
+        .find(|descriptor| descriptor.id == "whisper-http")
+        .unwrap();
+    assert!(matches!(descriptor.locality, Locality::Cloud));
+}
+
 #[tokio::test]
 async fn bilingual_meeting_options_use_server_autodetection() {
     let (endpoint, server) = fixture::server(200, json!({"text":"xin chào"}).to_string()).await;
