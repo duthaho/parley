@@ -111,11 +111,11 @@ pub async fn session_start(
     let stt = prepare(&settings, input.stt_profile_id).await?;
     let translate = prepare(&settings, input.translate_profile_id).await?;
     let (llm, assist_error) = match input.llm_profile_id.clone() {
-        Some(id) => match prepare_llm(&settings,id).await {
-            Ok(model)=>(Some(model),None),
-            Err(e)=>(None,Some(e.code)),
+        Some(id) => match prepare_llm(&settings, id).await {
+            Ok(model) => (Some(model), None),
+            Err(e) => (None, Some(e.code)),
         },
-        None => (None,None),
+        None => (None, None),
     };
     let store = history.lock().await.open(&app).await?;
     let mut sources = Vec::new();
@@ -259,7 +259,7 @@ pub async fn assist_catchup(
         .await
         .as_ref()
         .filter(|a| a.handle.id == session_id)
-        .map(|a|a.handle.clone())
+        .map(|a| a.handle.clone())
         .ok_or(error("SESSION_NOT_FOUND"))?;
     Ok(serde_json::json!({"request_id":handle.catchup(minutes.unwrap_or(3),lang).await?}))
 }
@@ -277,7 +277,7 @@ pub async fn assist_reply(
         .await
         .as_ref()
         .filter(|a| a.handle.id == session_id)
-        .map(|a|a.handle.clone())
+        .map(|a| a.handle.clone())
         .ok_or(error("SESSION_NOT_FOUND"))?;
     handle.reply(intent, intent_lang, target_lang).await
 }

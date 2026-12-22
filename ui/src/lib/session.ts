@@ -98,5 +98,5 @@ export interface AssistApi {
 export const tauriAssistApi: AssistApi = {
   catchup: (sessionId, minutes, lang) => invoke('assist_catchup', { sessionId, minutes, lang }),
   reply: (sessionId, intent, intentLang, targetLang) => invoke('assist_reply', { sessionId, intent, intentLang, targetLang }),
-  copy: (text) => navigator.clipboard.writeText(text),
+  copy: (text) => invoke('plugin:clipboard-manager|write_text', { text }),
 };

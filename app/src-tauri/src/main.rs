@@ -11,6 +11,7 @@ fn main() -> std::process::ExitCode {
     let result = tauri::Builder::default()
         // Used from Rust only for the export save dialog; no dialog permission is granted to any window.
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .invoke_handler(tauri::generate_handler![
             settings::provider_adapters,
             settings::glossary_list,

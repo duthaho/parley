@@ -182,7 +182,8 @@ fn isolated_history_migration_up_down_up() {
     );
     db.execute_batch(include_str!("../migrations/002_history_notes.up.sql"))
         .unwrap();
-    db.execute_batch(include_str!("../migrations/003_history_assists.down.sql")).unwrap();
+    db.execute_batch(include_str!("../migrations/003_history_assists.down.sql"))
+        .unwrap();
     db.execute_batch(include_str!("../migrations/002_history_notes.down.sql"))
         .unwrap();
     db.execute_batch(include_str!("../migrations/002_history_notes.up.sql"))
@@ -268,7 +269,8 @@ fn assist_migration_up_down_up_preserves_existing_history() {
     let db = rusqlite::Connection::open_in_memory().unwrap();
     db.execute_batch(include_str!("../migrations/001_history.up.sql"))
         .unwrap();
-    db.execute_batch(include_str!("../migrations/002_history_notes.up.sql")).unwrap();
+    db.execute_batch(include_str!("../migrations/002_history_notes.up.sql"))
+        .unwrap();
     db.execute("INSERT INTO sessions(id,started_at,status,meeting_langs,output_lang,app_version) VALUES ('keep',0,'active','[]','en','test')",[]).unwrap();
     for migration in [
         include_str!("../migrations/003_history_assists.up.sql"),

@@ -11,9 +11,11 @@ The assistant is a panel in the main window. The whole main window uses
 `contentProtected`, like the caption overlay, on macOS/Windows. Linux has a
 permanent screen-share warning. All results are plain text, including HTML and
 Markdown supplied by a model. Each suggestion has one copy button. Clipboard
-writes use the secure webview Clipboard API and show a localized fallback
-message if the platform rejects a write; native clipboard and capture exclusion
-still need verification on the reference OS matrix.
+writes use the official Tauri clipboard-manager plugin with only write-text
+permission on the main window (no read, HTML, image, or clear permission).
+A localized error appears if the OS rejects a write. Native clipboard and capture
+exclusion still need verification on the reference OS matrix.
+See [Tauri clipboard documentation](https://v2.tauri.app/plugin/clipboard/).
 
 ## Provider and reusable boundary
 
@@ -24,8 +26,12 @@ Configure `endpoint` (base URL, such as an endpoint ending in `/v1`), `model`,
 and optional `structured_output` (default false). Set it true for providers that
 support strict `response_format.json_schema`. Core always validates JSON again,
 including when the provider supports structured output. Existing ProviderHttp
-TLS, redirect, endpoint consent, secret and redaction policies apply. No new
-dependencies are introduced.
+TLS, redirect, endpoint consent, secret and redaction policies apply. The new `tauri-plugin-clipboard-manager` dependency provides
+native text copying across all three desktop OSes. Its Windows transitive
+dependencies `clipboard-win` and `error-code` use BSL-1.0, which is outside
+the current allowlist and needs explicit approval before release. The PR does
+not change the license policy. The desktop also reuses the
+existing workspace `serde_json` dependency for command responses.
 
 `parley_core::llm::structured(model, instruction, data, schema, deadline)` is the
 shared boundary for assist and DUTH-259 notes. Callers supply a fixed instruction

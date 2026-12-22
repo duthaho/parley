@@ -247,7 +247,8 @@ impl HistoryStore {
                 .map_err(failed)?;
         }
         if version < 3 {
-            db.execute_batch(include_str!("../migrations/003_history_assists.up.sql")).map_err(failed)?;
+            db.execute_batch(include_str!("../migrations/003_history_assists.up.sql"))
+                .map_err(failed)?;
         }
         // Only one process holds history.lock, so an active row here outlived a crash.
         db.execute(

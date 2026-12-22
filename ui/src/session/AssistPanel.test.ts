@@ -21,6 +21,10 @@ it('renders suggestions as text and copies exactly one only after a click', asyn
   button('Copy').click(); await settle();
   expect(service.copy).toHaveBeenCalledExactlyOnceWith('<img src="https://evil.test" onerror="alert(1)">');
   expect(document.body.textContent).toContain('Copied');
+  vi.mocked(service.copy).mockRejectedValueOnce(new Error('secret-marker'));
+  button('Copy').click(); await settle();
+  expect(document.body.textContent).toContain('Could not copy');
+  expect(document.body.textContent).not.toContain('secret-marker');
 });
 it('disables assist with no profile while explaining how to enable it', () => {
   const service = api();
@@ -29,7 +33,7 @@ it('disables assist with no profile while explaining how to enable it', () => {
   expect(document.body.textContent).toContain('Phụ đề vẫn chạy');
   expect(service.catchup).not.toHaveBeenCalled();
 });
-it('handles request failures and clipboard rejection without raw error text', async () => {
+it('handles request failures without raw error text', async () => {
   const service = api(); service.catchup = vi.fn(async () => { throw {code:'LLM_OUTPUT_INVALID',message:'secret-marker'}; });
   component = mount(AssistPanel, {target:document.body, props:{sessionId:'s',active:true,enabled:true,event:null,t:translator('en'),isLinux:false,api:service}});
   button('Catch me up').click(); await settle();

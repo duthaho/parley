@@ -14,6 +14,7 @@
     "allow-session-start",
     "allow-assist-catchup",
     "allow-assist-reply",
+    "clipboard-manager:allow-write-text",
     "allow-session-stop",
     "allow-session-set-output-lang",
     "allow-session-switch-provider",
