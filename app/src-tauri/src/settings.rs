@@ -75,3 +75,24 @@ pub async fn provider_profile_test(
     // No settings lock is held during network IO.
     Ok(prepared.test().await)
 }
+
+#[tauri::command]
+pub async fn glossary_list(
+    state: State<'_, SettingsState>,
+) -> Result<Vec<parley_core::glossary::GlossaryTerm>, SettingsError> {
+    run(&state, |s| s.glossary_list()).await
+}
+#[tauri::command]
+pub async fn glossary_upsert(
+    state: State<'_, SettingsState>,
+    input: parley_core::glossary::GlossaryTerm,
+) -> Result<parley_core::glossary::GlossaryTerm, SettingsError> {
+    run(&state, move |s| s.glossary_upsert(input)).await
+}
+#[tauri::command]
+pub async fn glossary_delete(
+    state: State<'_, SettingsState>,
+    id: String,
+) -> Result<(), SettingsError> {
+    run(&state, move |s| s.glossary_delete(&id)).await
+}

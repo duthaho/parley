@@ -5,6 +5,8 @@
   import { tauriOverlayHost } from './lib/overlay';
   import { tauriSessionApi } from './lib/session';
   import SessionPanel from './session/SessionPanel.svelte';
+  import GlossaryEditor from './glossary/GlossaryEditor.svelte';
+  import { tauriGlossaryApi } from './lib/glossary';
   import ProviderSettings from './settings/ProviderSettings.svelte';
 
   interface Props {
@@ -25,8 +27,8 @@
     saveLocale(next);
   }
 
-  type View = 'session' | 'providers';
-  const views: View[] = ['session', 'providers'];
+  type View = 'session' | 'providers' | 'glossary';
+  const views: View[] = ['session', 'providers', 'glossary'];
   let view = $state<View>('session');
   let profilesRevision = $state(0);
 </script>
@@ -49,6 +51,9 @@
 </div>
 {#if view === 'providers'}
   <ProviderSettings {api} {t} onprofilessaved={() => profilesRevision++} />
+{/if}
+{#if view === 'glossary'}
+  <GlossaryEditor api={tauriGlossaryApi} {t} />
 {/if}
 <!-- The session panel stays mounted so a running session keeps its channel and transcript. -->
 <div hidden={view !== 'session'}>

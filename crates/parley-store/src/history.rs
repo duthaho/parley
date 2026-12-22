@@ -29,6 +29,8 @@ pub struct Segment {
     pub start_ms: u64,
     pub end_ms: u64,
     pub lang: Option<String>,
+    pub lang_confidence: Option<f32>,
+    pub lang_origin: Option<String>,
     pub text: String,
 }
 pub struct HistoryStore {
@@ -195,8 +197,8 @@ impl HistoryStore {
         Ok(())
     }
     pub fn append(&self, s: &Segment) -> Result<(), StoreError> {
-        self.db.execute("INSERT INTO segments(id,session_id,source,seq,start_ms,end_ms,lang,text,lang_origin) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'provider')",
-            params![s.id,s.session_id,s.source,sql(s.seq)?,sql(s.start_ms)?,sql(s.end_ms)?,s.lang,s.text]).map_err(failed)?;
+        self.db.execute("INSERT INTO segments(id,session_id,source,seq,start_ms,end_ms,lang,text,lang_origin,lang_confidence) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            params![s.id,s.session_id,s.source,sql(s.seq)?,sql(s.start_ms)?,sql(s.end_ms)?,s.lang,s.text,s.lang_origin,s.lang_confidence]).map_err(failed)?;
         Ok(())
     }
     pub fn translation(
@@ -265,8 +267,8 @@ impl HistoryStore {
         Ok(())
     }
     pub fn segments(&self, id: &str) -> Result<Vec<Segment>, StoreError> {
-        self.db.prepare("SELECT id,session_id,source,seq,start_ms,end_ms,lang,text FROM segments WHERE session_id=?1 ORDER BY seq").map_err(failed)?
-            .query_map([id], |r| Ok(Segment { id:r.get(0)?,session_id:r.get(1)?,source:r.get(2)?,seq:read_u64(r,3)?,start_ms:read_u64(r,4)?,end_ms:read_u64(r,5)?,lang:r.get(6)?,text:r.get(7)? })).map_err(failed)?
+        self.db.prepare("SELECT id,session_id,source,seq,start_ms,end_ms,lang,text,lang_confidence,lang_origin FROM segments WHERE session_id=?1 ORDER BY seq").map_err(failed)?
+            .query_map([id], |r| Ok(Segment { id:r.get(0)?,session_id:r.get(1)?,source:r.get(2)?,seq:read_u64(r,3)?,start_ms:read_u64(r,4)?,end_ms:read_u64(r,5)?,lang:r.get(6)?,text:r.get(7)?,lang_confidence:r.get(8)?,lang_origin:r.get(9)? })).map_err(failed)?
             .collect::<Result<_,_>>().map_err(failed)
     }
 }

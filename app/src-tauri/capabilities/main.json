@@ -19,6 +19,9 @@
     "core:event:allow-unlisten",
     "core:event:allow-emit-to",
     "core:window:allow-show",
-    "core:window:allow-hide"
+    "core:window:allow-hide",
+    "allow-glossary-list",
+    "allow-glossary-upsert",
+    "allow-glossary-delete"
   ]
 }

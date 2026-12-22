@@ -123,7 +123,7 @@ pub struct ProfileView {
 }
 
 pub struct Settings {
-    db: ProfileStore,
+    pub(crate) db: ProfileStore,
     secrets: ProfileSecrets,
 }
 impl Settings {

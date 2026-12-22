@@ -45,7 +45,7 @@ impl SttProvider for Soniox {
             partials: true,
             language_id: LanguageIdSupport::PerToken,
             max_language_hints: 2,
-            custom_vocabulary: VocabularySupport::None,
+            custom_vocabulary: VocabularySupport::Prompt { max_chars: 8000 },
             languages: LanguageSet::Any,
         }
     }
@@ -66,6 +66,7 @@ impl SttProvider for Soniox {
         let mut socket = self.http.websocket(req).await?;
         socket.send(WsMessage::Text(json!({"model":self.config.model,"audio_format":"pcm_s16le","sample_rate":16000,"num_channels":1,
             "enable_language_identification":true,"enable_endpoint_detection":true,"max_endpoint_delay_ms":500,
+            "context":{"terms":vocabulary_terms(&opts.vocabulary)},
             "language_hints":opts.language_hints.iter().take(2).map(LanguageTag::as_str).collect::<Vec<_>>()}).to_string())).await?;
         let (tx, rx) = mpsc::channel(1500);
         let (events_tx, events) = mpsc::channel(64);
@@ -152,6 +153,16 @@ async fn pump(
         }
     }
 }
+// Conservative UTF-8 byte budget (below the documented ~10k-character context limit).
+fn vocabulary_terms(values: &[String]) -> Vec<&str> {
+    let mut size: usize = 16; // context object and array delimiters
+    values.iter().filter_map(|term| {
+        let cost=term.len()+1;
+        if size+cost>8000 { return None; }
+        size+=cost;
+        Some(term.as_str())
+    }).collect()
+}
 #[derive(Deserialize)]
 struct Response {
     #[serde(default)]
@@ -206,7 +217,11 @@ impl Parser {
             .into_iter()
             .max_by_key(|(_, n)| *n)
             .and_then(|(l, _)| LanguageTag::parse(l).ok());
-        self.tokens.clear();
+        let tokens = self.tokens.drain(..).map(|t| SttToken {
+            text:t.text, start_ms:t.start_ms.unwrap_or(start_ms),
+            end_ms:t.end_ms.unwrap_or(end_ms), language:t.language.and_then(|l| LanguageTag::parse(&l).ok()),
+            confidence:None
+        }).collect();
         self.id += 1;
         Some(SttEvent::Final {
             utterance_id: self.id - 1,
@@ -215,7 +230,7 @@ impl Parser {
             end_ms,
             language,
             language_confidence: None,
-            tokens: None,
+            tokens: Some(tokens),
         })
     }
     fn parse(&mut self, response: Response) -> Result<VecDeque<SttEvent>, ProviderError> {
@@ -271,6 +286,11 @@ impl Parser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn vocabulary_budget_keeps_whole_utf8_terms() {
+        let values=vec!["ế".repeat(3000),"Parley".into(),"par lay".into()];
+        assert_eq!(vocabulary_terms(&values),vec!["Parley","par lay"]);
+    }
     fn response(value: serde_json::Value) -> Response {
         serde_json::from_value(value).unwrap()
     }

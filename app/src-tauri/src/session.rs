@@ -106,11 +106,15 @@ pub async fn session_start(
         };
         sources.push(Source { source, capture });
     }
+    let glossary = run(&settings, |s| s.glossary_list())
+        .await
+        .map_err(|e| error(e.code))?;
     let handle = session::start(
         SessionConfig {
             meeting_langs: input.meeting_langs,
             output_lang: input.output_lang,
             consent_acked: input.consent_acked,
+            glossary,
         },
         sources,
         stt,

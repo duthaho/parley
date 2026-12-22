@@ -284,7 +284,7 @@ fn config_migration_up_down_up_and_future_schema_guard() {
             .unwrap(),
         2
     );
-    db.pragma_update(None, "user_version", 3).unwrap();
+    db.pragma_update(None, "user_version", 4).unwrap();
     assert_eq!(
         ProfileStore::from_connection(db).err().unwrap().code,
         "CONFIG_VERSION_UNSUPPORTED"
@@ -383,4 +383,45 @@ fn failed_credential_update_and_interrupted_acknowledgement_remain_blocked_after
     drop(settings);
     drop(external);
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn glossary_service_validates_ipc_input_and_generates_ids() {
+    use parley_core::glossary::GlossaryTerm;
+    let settings = service();
+    let input = GlossaryTerm {
+        id: String::new(),
+        term: "Parley".into(),
+        term_lang: "en".into(),
+        aliases: vec!["par lay".into()],
+        translations: Default::default(),
+        note: None,
+    };
+    let saved = settings.glossary_upsert(input.clone()).unwrap();
+    assert!(uuid::Uuid::parse_str(&saved.id).is_ok());
+    assert_eq!(settings.glossary_list().unwrap().len(), 1);
+    let mut invalid = input.clone();
+    invalid.term = " ".into();
+    assert_eq!(
+        settings.glossary_upsert(invalid).unwrap_err().code,
+        "GLOSSARY_INVALID"
+    );
+    let mut invalid = input.clone();
+    invalid.id = "' OR 1=1--".into();
+    assert_eq!(
+        settings.glossary_upsert(invalid).unwrap_err().code,
+        "GLOSSARY_INVALID"
+    );
+    let mut invalid = input;
+    invalid.translations.insert("vi".into(), "x".repeat(257));
+    assert_eq!(
+        settings.glossary_upsert(invalid).unwrap_err().code,
+        "GLOSSARY_INVALID"
+    );
+    assert_eq!(
+        settings.glossary_delete("bad").unwrap_err().code,
+        "GLOSSARY_INVALID"
+    );
+    settings.glossary_delete(&saved.id).unwrap();
+    assert!(settings.glossary_list().unwrap().is_empty());
 }

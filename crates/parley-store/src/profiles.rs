@@ -24,7 +24,7 @@ fn failed() -> ConfigError {
     }
 }
 
-pub struct ProfileStore(Connection);
+pub struct ProfileStore(pub(crate) Connection);
 impl ProfileStore {
     pub fn open(path: &Path) -> Result<Self, ConfigError> {
         crate::initialize_sqlcipher().map_err(|_| failed())?;
@@ -42,7 +42,7 @@ impl ProfileStore {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(storage)?;
-        if version > 2 {
+        if version > 3 {
             return Err(ConfigError {
                 code: "CONFIG_VERSION_UNSUPPORTED",
             });
@@ -53,6 +53,10 @@ impl ProfileStore {
         }
         if version < 2 {
             db.execute_batch(include_str!("../migrations/002_credential_state.up.sql"))
+                .map_err(storage)?;
+        }
+        if version < 3 {
+            db.execute_batch(include_str!("../migrations/003_glossary.up.sql"))
                 .map_err(storage)?;
         }
         Ok(Self(db))

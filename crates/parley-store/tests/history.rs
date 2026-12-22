@@ -87,6 +87,8 @@ fn sqlcipher_reopens_with_vault_key_and_fails_closed_on_missing_or_wrong_key() {
             seq: 1,
             start_ms: 1,
             end_ms: 20,
+            lang_confidence: Some(0.99),
+            lang_origin: Some("provider".into()),
             lang: Some("en".into()),
             text: "private-transcript-marker-254".into(),
         })
@@ -117,6 +119,11 @@ fn sqlcipher_reopens_with_vault_key_and_fails_closed_on_missing_or_wrong_key() {
             .text,
         "private-transcript-marker-254"
     );
+    let reopened = HistoryStore::open(&dir, &vault).unwrap();
+    let segments = reopened.segments("session").unwrap();
+    assert_eq!(segments[0].lang_origin.as_deref(), Some("provider"));
+    assert_eq!(segments[0].lang_confidence, Some(0.99));
+    drop(reopened);
     let previous = std::fs::read(dir.join("history.db")).unwrap();
     let missing = Vault::default();
     let store = HistoryStore::open(&dir, &missing).unwrap();
