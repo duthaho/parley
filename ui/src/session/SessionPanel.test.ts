@@ -226,6 +226,38 @@ describe('SessionPanel', () => {
     expect(button('Open in History')).toBeTruthy();
   });
 
+  it.each(['notes.ready', 'notes.error'] as const)('ignores a late %s from the previous session', async (type) => {
+    const { api } = sessionApi({}, new Set(['stt1', 'tr1', 'llm1']));
+    const callbacks: ((event: SessionEvent) => void)[] = [];
+    api.start.mockImplementation(async (_input, onEvent) => {
+      callbacks.push(onEvent);
+      return { session_id: `session-${callbacks.length}`, history: 'persistent', history_reason: null };
+    });
+    await render({ session: api });
+    choose(byLabel('Notes model'), 'llm1');
+    await settle();
+
+    for (let i = 0; i < 2; i++) {
+      button('Start captions').click();
+      await settle();
+      button('Stop').click();
+      await settle();
+    }
+    expect(api.stop).toHaveBeenNthCalledWith(1, 'session-1');
+    expect(api.stop).toHaveBeenNthCalledWith(2, 'session-2');
+    expect(document.querySelector('.notes-status')?.textContent).toContain('Writing bilingual notes');
+
+    callbacks[0](type === 'notes.ready'
+      ? { type, session_id: 'session-1' }
+      : { type, session_id: 'session-1', error_code: 'LLM_OUTPUT_INVALID' });
+    flushSync();
+    expect(document.querySelector('.notes-status')?.textContent).toContain('Writing bilingual notes');
+
+    callbacks[1]({ type: 'notes.ready', session_id: 'session-2' });
+    flushSync();
+    expect(document.querySelector('.notes-status')?.textContent).toContain('Notes are ready.');
+  });
+
   it('starts a Linux session with system audio and the chosen languages', async () => {
     const { api } = sessionApi();
     await render({ session: api });
