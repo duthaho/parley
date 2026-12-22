@@ -520,7 +520,7 @@ impl SessionStore for HistoryStore {
         from_ms: u64,
     ) -> Result<Vec<SegmentWithTranslations>, StoreError> {
         let db = self.db()?;
-        let mut query = db.prepare_cached("SELECT id,session_id,source,seq,start_ms,end_ms,lang,text FROM segments WHERE session_id=?1 AND end_ms>=?2 ORDER BY start_ms,seq LIMIT 2001").map_err(failed)?;
+        let mut query = db.prepare_cached("SELECT id,session_id,source,seq,start_ms,end_ms,lang,text,lang_confidence,lang_origin FROM segments WHERE session_id=?1 AND end_ms>=?2 ORDER BY start_ms,seq LIMIT 2001").map_err(failed)?;
         let segments = query
             .query_map(params![id, sql(from_ms)?], |r| {
                 Ok(Segment {
@@ -532,6 +532,8 @@ impl SessionStore for HistoryStore {
                     end_ms: read_u64(r, 5)?,
                     lang: r.get(6)?,
                     text: r.get(7)?,
+                    lang_confidence: r.get(8)?,
+                    lang_origin: r.get(9)?,
                 })
             })
             .map_err(failed)?

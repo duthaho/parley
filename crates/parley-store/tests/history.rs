@@ -318,6 +318,8 @@ fn assist_queries_isolate_sessions_and_survive_persistent_reopen() {
                     start_ms,
                     end_ms,
                     lang: Some("en".into()),
+                    lang_confidence: None,
+                    lang_origin: Some("provider".into()),
                     text: id.into(),
                 })
                 .unwrap();
@@ -434,6 +436,8 @@ fn cached_assist_queries_keep_translations_with_their_own_segment() {
                 start_ms: seq * 100,
                 end_ms: seq * 100 + 10,
                 lang: Some("en".into()),
+                lang_confidence: Some(0.9),
+                lang_origin: Some("provider".into()),
                 text: format!("line {seq}"),
             })
             .unwrap();
@@ -446,6 +450,8 @@ fn cached_assist_queries_keep_translations_with_their_own_segment() {
         .unwrap();
     let first = store.segments_since("snapshot", 0).unwrap();
     assert_eq!(first.len(), 3);
+    assert_eq!(first[0].segment.lang_confidence, Some(0.9));
+    assert_eq!(first[0].segment.lang_origin.as_deref(), Some("provider"));
     assert_eq!(first[0].translations[0].text, "bonjour");
     assert_eq!(first[1].translations[0].text, "xin chào");
     assert!(first[2].translations.is_empty());
