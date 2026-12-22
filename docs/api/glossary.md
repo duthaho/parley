@@ -60,9 +60,9 @@ copies the original text, and stores status `same_language`.
 
 ## Storage and rollback
 
-Config migration 003 adds `glossary_terms` and advances user_version from 2 to 3.
-No applied migration is edited. Existing profiles remain intact.
-The down migration drops only glossary_terms and returns to version 2; it deletes
+Config migration 004 adds `glossary_terms` and advances user_version from 3 to 4.
+Migration 004 follows 003_settings; existing profiles and consent settings remain intact.
+The down migration drops only glossary_terms and returns to version 3; it deletes
 the glossary, so export/back up those user-authored terms before an intentional
 rollback. Automatic app startup only migrates forward.
 Meeting-history columns for LID already exist; no history migration is necessary.
@@ -70,8 +70,9 @@ Meeting-history columns for LID already exist; no history migration is necessary
 ## Acceptance evidence
 
 The minimal Vietnamese/English editor uses these IPC commands from the main window.
-Consent explicitly discloses glossary and context transmission to the configured
-STT and translation destinations.
+Consent version 2 requires a fresh acknowledgement of the named destinations,
+including the STT glossary disclosure. The consent screen names STT glossary terms/aliases,
+translation context and matching terms, and full transcripts sent for notes.
 
 Automated tests cover CRUD, migration up/down/up, adapter payloads, per-segment
 provider/token/fallback LID and the WAV-input pipeline with simulated providers.

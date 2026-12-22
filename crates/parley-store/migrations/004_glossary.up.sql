@@ -5,5 +5,5 @@ CREATE TABLE glossary_terms (
  note TEXT, updated_at INTEGER NOT NULL,
  UNIQUE(term,term_lang)
 );
-PRAGMA user_version = 3;
+PRAGMA user_version = 4;
 COMMIT;

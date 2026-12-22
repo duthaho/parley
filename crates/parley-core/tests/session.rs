@@ -114,6 +114,7 @@ fn select(instance: ProviderInstance) -> ProviderSelection {
         },
         adapter_id: "test".into(),
         profile_id: "test".into(),
+        consent_acked: true,
     }
 }
 fn speech(opened: Opened, frames: Arc<AtomicUsize>, fail_health: bool) -> ProviderSelection {
@@ -672,5 +673,65 @@ async fn wav_pipeline_glossary_both_directions_fallback_and_same_language_skip()
             assert!(segment.lang_confidence.is_some());
         }
     }
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn switch_to_unconfirmed_destination_is_refused_before_any_contact() {
+    let file = fixture();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let output = events.clone();
+    let handle = start(
+        config(),
+        vec![Source {
+            source: AudioSource::Remote,
+            capture: Capture::wav(&file).unwrap(),
+        }],
+        speech(Opened::default(), Arc::new(AtomicUsize::new(0)), false),
+        translation(0, false),
+        HistoryStore::ephemeral("KEYCHAIN_UNAVAILABLE").unwrap(),
+        Arc::new(move |e| {
+            output.lock().unwrap().push(e);
+            true
+        }),
+    )
+    .await
+    .unwrap();
+
+    // fail_health=true: reaching the health check would report PROVIDER_AUTH instead.
+    let unconfirmed = Opened::default();
+    let mut stt = speech(unconfirmed.clone(), Arc::new(AtomicUsize::new(0)), true);
+    stt.consent_acked = false;
+    assert_eq!(
+        handle.switch_provider(stt).await.unwrap_err().code,
+        "CONSENT_REQUIRED"
+    );
+    assert!(unconfirmed.lock().unwrap().is_empty(), "no stream opened");
+    let mut tr = translation(0, false);
+    tr.consent_acked = false;
+    assert_eq!(
+        handle.switch_provider(tr).await.unwrap_err().code,
+        "CONSENT_REQUIRED"
+    );
+    assert!(
+        !events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, Event::Provider { state: "ok", .. }))
+    );
+
+    let confirmed = Opened::default();
+    handle
+        .switch_provider(speech(
+            confirmed.clone(),
+            Arc::new(AtomicUsize::new(0)),
+            false,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(confirmed.lock().unwrap().len(), 1);
+    handle.switch_provider(translation(0, false)).await.unwrap();
+    handle.stop().await.unwrap();
     std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }

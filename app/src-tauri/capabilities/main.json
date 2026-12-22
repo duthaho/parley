@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Local main window may manage provider profiles and the caption session. No secret getters or plugins.",
+  "description": "Local main window may manage provider profiles, consent, the caption session, history and notes. No secret getters or plugins.",
   "windows": [
     "main"
   ],
@@ -15,6 +15,14 @@
     "allow-session-stop",
     "allow-session-set-output-lang",
     "allow-session-switch-provider",
+    "allow-consent-status",
+    "allow-consent-ack",
+    "allow-session-list",
+    "allow-session-get",
+    "allow-session-delete",
+    "allow-notes-get",
+    "allow-notes-regenerate",
+    "allow-notes-export-markdown",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "core:event:allow-emit-to",

@@ -2,9 +2,9 @@
   import { untrack } from 'svelte';
   import { applyEvent, addLog, emptyCaptions, formatOffset, OVERLAY_LINES, type CaptionState, type LogEntry } from '../lib/captions';
   import type { Translate } from '../lib/i18n';
-  import { errorCode, type AdapterView, type ProfileView, type SettingsApi } from '../lib/ipc';
+  import { errorCode, type ProfileView, type SettingsApi } from '../lib/ipc';
   import type { OverlayHost } from '../lib/overlay';
-  import type { AudioSource, CaptureInput, SessionApi, Started } from '../lib/session';
+  import type { AudioSource, CaptureInput, ConsentProvider, ConsentStatus, SessionApi, Started } from '../lib/session';
   import CaptionRow from './CaptionRow.svelte';
 
   interface Props {
@@ -15,8 +15,9 @@
     isLinux: boolean;
     profilesRevision?: number;
     onopenproviders: () => void;
+    onopensession?: (sessionId: string) => void;
   }
-  let { settingsApi, sessionApi, overlay, t, isLinux, profilesRevision = 0, onopenproviders }: Props = $props();
+  let { settingsApi, sessionApi, overlay, t, isLinux, profilesRevision = 0, onopenproviders, onopensession = () => undefined }: Props = $props();
 
   type SourceForm = { enabled: boolean; mode: 'pulse' | 'wav'; path: string };
   type ProviderKindLive = 'stt' | 'translate';
@@ -29,12 +30,12 @@
   const initial = untrack(() => ({ lang: t.locale as string, mode: isLinux ? ('pulse' as const) : ('wav' as const) }));
 
   let profiles = $state<ProfileView[]>([]);
-  let adapters = $state<AdapterView[]>([]);
   let loadStatus = $state<'loading' | 'ready' | 'error'>('loading');
   let loadError = $state('');
 
   let sttId = $state('');
   let translateId = $state('');
+  let llmId = $state('');
   let lang1 = $state('en');
   let lang2 = $state('vi');
   let outputLang = $state(initial.lang);
@@ -42,7 +43,16 @@
     remote: { enabled: true, mode: initial.mode, path: '' },
     mic: { enabled: false, mode: initial.mode, path: '' },
   });
-  let consent = $state(false);
+  type ConsentState =
+    | { status: 'loading' }
+    | { status: 'error'; message: string }
+    | { status: 'ready'; value: ConsentStatus };
+  let consent = $state<ConsentState>({ status: 'loading' });
+  let acking = $state(false);
+  let switchConsent = $state<{ kind: ProviderKindLive; id: string; value: ConsentStatus } | null>(null);
+  let consentRequest = 0;
+  let sessionRun = 0;
+  let notesState = $state<{ status: 'generating' | 'ready' | 'failed' | 'none'; errorCode: string | null } | null>(null);
   let formErrors = $state<string[]>([]);
 
   let phase = $state<'idle' | 'starting' | 'running' | 'stopping'>('idle');
@@ -56,27 +66,20 @@
   const live = $derived(phase === 'running' || phase === 'stopping');
   const sttProfiles = $derived(profiles.filter((p) => p.kind === 'stt'));
   const translateProfiles = $derived(profiles.filter((p) => p.kind === 'translate'));
+  const llmProfiles = $derived(profiles.filter((p) => p.kind === 'llm'));
   const profileById = $derived(new Map(profiles.map((p) => [p.id, p])));
-  const adapterById = $derived(new Map(adapters.map((a) => [a.id, a])));
-
-  function destination(id: string): string {
-    const profile = profileById.get(id);
-    if (!profile) return '';
-    const endpoint = typeof profile.config.endpoint === 'string' ? profile.config.endpoint : null;
-    const adapter = adapterById.get(profile.adapter_id);
-    return `${profile.name} (${endpoint ?? adapter?.display_name[t.locale] ?? profile.adapter_id})`;
-  }
 
   function selectDefaults() {
     if (live) return;
     if (!profileById.has(sttId)) sttId = sttProfiles[0]?.id ?? '';
     if (!profileById.has(translateId)) translateId = translateProfiles[0]?.id ?? '';
+    if (llmId && !profileById.has(llmId)) llmId = '';
   }
 
   async function load() {
     loadStatus = 'loading';
     try {
-      [adapters, profiles] = await Promise.all([settingsApi.adapters(), settingsApi.listProfiles()]);
+      profiles = await settingsApi.listProfiles();
       selectDefaults();
       loadStatus = 'ready';
     } catch (error) {
@@ -85,19 +88,9 @@
     }
   }
 
-  function consentTarget(): string {
-    return [sttId, translateId]
-      .map((id) => {
-        const profile = profileById.get(id);
-        return profile ? `${id}|${profile.adapter_id}|${String(profile.config.endpoint ?? '')}` : id;
-      })
-      .join('\n');
-  }
-
-  // Refreshes in place so a running session keeps its transcript; consent covers the destinations shown, so it lapses when they change.
+  // Refreshes in place so a running session keeps its transcript.
   async function refreshProfiles() {
     if (loadStatus !== 'ready') return load();
-    const consented = consentTarget();
     try {
       profiles = await settingsApi.listProfiles();
     } catch (error) {
@@ -105,8 +98,52 @@
       return;
     }
     selectDefaults();
-    if (consentTarget() !== consented) consent = false;
+    void loadConsent();
   }
+
+  function describe(p: ConsentProvider): string {
+    const endpoint = p.endpoint ? ` (${p.endpoint})` : '';
+    return `${p.name} — ${p.adapter_name[t.locale]}${endpoint} · ${t(`locality_${p.locality}`)}`;
+  }
+
+  function selectedIds(): string[] {
+    return [sttId, translateId, llmId].filter((id) => id !== '');
+  }
+
+  // AC15: core is the source of truth for which services receive data and whether the user confirmed them.
+  async function loadConsent() {
+    const ids = selectedIds();
+    const request = ++consentRequest;
+    if (!sttId || !translateId) return;
+    consent = { status: 'loading' };
+    try {
+      const value = await sessionApi.consentStatus(ids);
+      if (request === consentRequest) consent = { status: 'ready', value };
+    } catch (error) {
+      if (request === consentRequest) consent = { status: 'error', message: t.error(errorCode(error)) };
+    }
+  }
+
+  async function ackConsent() {
+    if (consent.status !== 'ready') return;
+    acking = true;
+    const request = ++consentRequest;
+    try {
+      const value = await sessionApi.consentAck(consent.value.version, selectedIds());
+      if (request === consentRequest) {
+        consent = { status: 'ready', value };
+        formErrors = formErrors.filter((e) => e !== t('errorConsent'));
+      }
+    } catch (error) {
+      if (request === consentRequest) consent = { status: 'error', message: t.error(errorCode(error)) };
+    }
+    acking = false;
+  }
+
+  $effect(() => {
+    void [sttId, translateId, llmId, loadStatus];
+    if (loadStatus === 'ready' && !live) untrack(() => void loadConsent());
+  });
 
   let seenRevision = untrack(() => profilesRevision);
   $effect(() => {
@@ -124,7 +161,6 @@
     }
     if (kind === 'stt') sttId = id;
     else translateId = id;
-    consent = false;
   }
 
   function captureInputs(): CaptureInput[] {
@@ -146,7 +182,7 @@
     const enabled = SOURCES.filter((s) => sources[s].enabled);
     if (enabled.length === 0) errors.push(t('errorNoSource'));
     if (enabled.some((s) => sources[s].mode === 'wav' && !isAbsolute(sources[s].path.trim()))) errors.push(t('errorWavPath'));
-    if (!consent) errors.push(t('errorConsent'));
+    if (consent.status !== 'ready' || !consent.value.acked) errors.push(t('errorConsent'));
     return errors;
   }
 
@@ -157,7 +193,9 @@
     if (formErrors.length > 0) return;
     phase = 'starting';
     captions = emptyCaptions();
+    notesState = null;
     const meetingLangs = lang2 && lang2 !== lang1 ? [lang1, lang2] : [lang1];
+    const run = ++sessionRun;
     try {
       session = await sessionApi.start(
         {
@@ -165,12 +203,17 @@
           output_lang: outputLang,
           stt_profile_id: sttId,
           translate_profile_id: translateId,
+          llm_profile_id: llmId || null,
           capture: captureInputs(),
-          consent_acked: consent,
         },
         (sessionEvent) => {
+          // An earlier session's channel stays open for its notes; its events must not touch this one.
+          if (run !== sessionRun) return;
           captions = applyEvent(captions, sessionEvent);
           if (sessionEvent.type === 'session.ended') phase = 'idle';
+          const own = sessionEvent.type.startsWith('notes.') && 'session_id' in sessionEvent && sessionEvent.session_id === session?.session_id;
+          if (sessionEvent.type === 'notes.ready' && own) notesState = { status: 'ready', errorCode: null };
+          if (sessionEvent.type === 'notes.error' && own) notesState = { status: 'failed', errorCode: sessionEvent.error_code };
         },
       );
       if (phase === 'starting') phase = 'running';
@@ -185,12 +228,14 @@
     if (!session) return;
     actionError = '';
     phase = 'stopping';
+    const withNotes = llmId !== '';
     try {
       await sessionApi.stop(session.session_id);
     } catch (error) {
       actionError = t.error(errorCode(error));
     }
     phase = 'idle';
+    if (notesState === null) notesState = { status: withNotes ? 'generating' : 'none', errorCode: null };
   }
 
   async function switchProvider(kind: ProviderKindLive, id: string) {
@@ -203,9 +248,35 @@
       else translateId = id;
       captions = addLog(captions, { type: 'provider', kind, name: profileById.get(id)?.name ?? id });
     } catch (error) {
-      actionError = t.error(errorCode(error));
+      if (errorCode(error) === 'CONSENT_REQUIRED') await askSwitchConsent(kind, id);
+      else actionError = t.error(errorCode(error));
     }
     switching = null;
+  }
+
+  // A live switch to a destination not yet confirmed is refused by core; confirm it here, then retry.
+  async function askSwitchConsent(kind: ProviderKindLive, id: string) {
+    try {
+      switchConsent = { kind, id, value: await sessionApi.consentStatus([id]) };
+    } catch (error) {
+      actionError = t.error(errorCode(error));
+    }
+  }
+
+  async function ackSwitch() {
+    if (!switchConsent) return;
+    const { kind, id, value } = switchConsent;
+    acking = true;
+    try {
+      await sessionApi.consentAck(value.version, [id]);
+      switchConsent = null;
+    } catch (error) {
+      actionError = t.error(errorCode(error));
+      acking = false;
+      return;
+    }
+    acking = false;
+    await switchProvider(kind, id);
   }
 
   async function changeOutputLang(select: HTMLSelectElement) {
@@ -345,6 +416,31 @@
           </select>
         </div>
         {#if live}<p class="hint">{switching === 'stt' || switching === 'translate' ? t('switching') : t('switchHint')}</p>{/if}
+        {#if live && switchConsent}
+          <section class="panel nested consent" aria-labelledby="switch-consent-title">
+            <h3 id="switch-consent-title">{t('consentTitle')}</h3>
+            <p>{t('consentSwitch')}</p>
+            <ul class="destinations">
+              {#each switchConsent.value.providers as p (p.profile_id)}
+                <li><strong>{t(`consentRole_${p.kind}`)}</strong><span class="dest">{describe(p)}</span></li>
+              {/each}
+            </ul>
+            <p>{t('consentResponsibility')}</p>
+            <div class="actions">
+              <button type="button" onclick={() => (switchConsent = null)} disabled={acking}>{t('cancel')}</button>
+              <button type="button" class="primary" onclick={ackSwitch} disabled={acking}>{acking ? t('saving') : t('consentAck')}</button>
+            </div>
+          </section>
+        {/if}
+        <div class="field">
+          <label for="llm-profile">{t('llmProfile')}</label>
+          <select id="llm-profile" value={llmId} disabled={phase !== 'idle'} aria-describedby="llm-profile-hint"
+            onchange={(e) => (llmId = e.currentTarget.value)}>
+            <option value="">{t('noLlm')}</option>
+            {#each llmProfiles as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
+          </select>
+          <p class="hint" id="llm-profile-hint">{t('llmHint')}</p>
+        </div>
 
         <div class="row2">
           <div class="field">
@@ -401,14 +497,31 @@
         </fieldset>
 
         {#if phase === 'idle'}
-          <div class="panel nested consent">
-            <h3>{t('consentTitle')}</h3>
-            <p>{t('consentBody', { stt: destination(sttId), translate: destination(translateId) })}</p>
-            <div class="field inline">
-              <input id="consent" type="checkbox" bind:checked={consent} />
-              <label for="consent">{t('consentAck')}</label>
-            </div>
-          </div>
+          <section class="panel nested consent" aria-labelledby="consent-title">
+            <h3 id="consent-title">{t('consentTitle')}</h3>
+            {#if consent.status === 'loading'}
+              <p role="status" aria-busy="true">{t('consentLoading')}</p>
+            {:else if consent.status === 'error'}
+              <p class="error-text" role="alert">{t('consentFailed')} {consent.message}</p>
+              <button type="button" class="secondary" onclick={loadConsent}>{t('retry')}</button>
+            {:else}
+              <p>{t('consentIntro')}</p>
+              <ul class="destinations">
+                {#each consent.value.providers as p (p.profile_id)}
+                  <li>
+                    <strong>{t(`consentRole_${p.kind}`)}</strong>
+                    <span class="dest">{describe(p)}</span>
+                  </li>
+                {/each}
+              </ul>
+              {#if consent.value.acked}
+                <p class="ok-text">{t('consentAcked')}</p>
+              {:else}
+                <p>{t('consentResponsibility')}</p>
+                <button type="button" class="primary" onclick={ackConsent} disabled={acking}>{acking ? t('saving') : t('consentAck')}</button>
+              {/if}
+            {/if}
+          </section>
         {/if}
 
         {#if formErrors.length > 0}
@@ -470,6 +583,22 @@
           </div>
         {/if}
 
+        {#if session && !live && notesState}
+          <div class="panel notes-status" class:warning={notesState.status === 'failed'}>
+            {#if notesState.status === 'generating'}
+              <p role="status" aria-busy="true">{t('notesGenerating')}</p>
+            {:else if notesState.status === 'ready'}
+              <p role="status" class="ok-text">{t('notesReady')}</p>
+              <button type="button" class="primary" onclick={() => session && onopensession(session.session_id)}>{t('openNotes')}</button>
+            {:else}
+              <p role={notesState.status === 'failed' ? 'alert' : undefined}>
+                {notesState.status === 'failed' ? t('notesFailed', { error: t.error(notesState.errorCode ?? 'IPC_FAILED') }) : t('notesNone')}
+              </p>
+              <button type="button" class="secondary" onclick={() => session && onopensession(session.session_id)}>{t('openInHistory')}</button>
+            {/if}
+          </div>
+        {/if}
+
         {#if captions.log.length > 0}
           <section class="events" aria-label={t('events')}>
             <h2>{t('events')}</h2>
@@ -507,6 +636,11 @@
   .row2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: end; }
   .source { margin-bottom: 4px; }
   .consent p { margin: 0 0 12px; }
+  .destinations { margin: 0 0 12px; padding-left: 18px; }
+  .destinations li { margin-bottom: 6px; overflow-wrap: anywhere; }
+  .destinations .dest { display: block; color: var(--muted); }
+  .notes-status { margin-top: 12px; }
+  .notes-status p { margin: 0 0 8px; }
   .consent h3 { margin-bottom: 6px; }
   ul.error-text { padding-left: 18px; }
   h2 { font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 16px 0 8px; }

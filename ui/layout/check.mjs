@@ -1,4 +1,4 @@
-// Renders the settings UI in headless Chrome at each locale and width and fails if anything overflows horizontally.
+// Renders the session, history and settings UI in headless Chrome at each locale and width and fails if anything overflows horizontally.
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync } from 'node:fs';
@@ -40,7 +40,7 @@ try {
         continue;
       }
       const result = JSON.parse(match[1].replaceAll('&quot;', '"').replaceAll('&gt;', '>').replaceAll('&lt;', '<').replaceAll('&amp;', '&'));
-      const problems = [...result.list.map((p) => `list: ${p}`), ...result.form.map((p) => `form: ${p}`)];
+      const problems = ['session', 'history', 'historyDetail', 'list', 'form'].flatMap((part) => result[part].map((p) => `${part}: ${p}`));
       if (result.viewport !== width) problems.push(`viewport is ${result.viewport}px, expected ${width}px`);
       console.log(`${lang} ${width}px: ${problems.length === 0 ? 'ok' : 'FAIL'}`);
       for (const p of problems) console.log(`  ${p}`);

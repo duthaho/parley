@@ -246,15 +246,15 @@ Commands (all return `Result<T, AppError>`):
 
 | Command | Request | Response |
 |---|---|---|
-| `consent_status` / `consent_ack` | `{ version }` | `{ acked_version }` (AC15). The consent text names the enabled providers and says that meeting audio, transcripts, context lines and matching glossary terms are sent to them (T1.3). |
+| `consent_status` / `consent_ack` | `{ profile_ids }` / `{ version, profile_ids }` | `{ version, acked, providers }` (AC15). The consent text names the enabled providers and says that meeting audio, transcripts, context lines and matching glossary terms are sent to them (T1.3). An ack is stored per destination (profile, adapter, endpoint) in `settings.consent.acked_version`; a new destination asks again. `session_start` and `notes_regenerate` check it in core. |
 | `session_start` | `{ title?, meeting_langs: [tag], output_lang, stt_profile_id, translate_profile_id, llm_profile_id?, capture: { remote: bool, mic: bool }, channel }` | `{ session_id, history: "persistent" \| "ephemeral", history_reason? }` — fails `CONSENT_REQUIRED` if not acked |
 | `session_stop` | `{ session_id }` | `{ ended_at }`; triggers notes |
 | `session_set_output_lang` | `{ session_id, lang }` | `()` (AC6) |
 | `session_switch_provider` | `{ session_id, kind, profile_id }` | `()` (AC14) |
 | `assist_catchup` | `{ session_id, minutes = 3, lang }` | `{ request_id }`, result streamed as `assist.*` (AC9) |
 | `assist_reply` | `{ session_id, intent, intent_lang?, target_lang? }` | `{ suggestions: [string; 2..=3] }` (AC10) |
-| `notes_get` / `notes_regenerate` | `{ session_id }` | `Notes` (3.7) (AC11) |
-| `notes_export_markdown` | `{ session_id }` | `{ saved: bool }` — core opens the native save dialog and writes the file; the webview never passes a path. Content is HTML-escaped (T4.5). |
+| `notes_get` / `notes_regenerate` | `{ session_id }` / `{ session_id, llm_profile_id }` | `{ status: none \| generating \| ready \| failed, notes?: Notes (3.7), error_code? }` (AC11) |
+| `notes_export_markdown` | `{ session_id, locale }` | `{ saved: bool }` — core opens the native save dialog and writes the file; the webview never passes a path. Content is HTML-escaped (T4.5). |
 | `session_list` / `session_get` / `session_delete` | | (AC16) |
 | `glossary_list` / `glossary_upsert` / `glossary_delete` | `GlossaryTerm` | (AC8) |
 | `provider_adapters` | | descriptors (schema, secret fields, labels) |

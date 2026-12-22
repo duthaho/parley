@@ -118,6 +118,11 @@ jobs:
       - run: npm run ui:build
       - run: cargo fmt --all -- --check
       - run: cargo test --workspace --locked
+      - name: AC11 notes within 60 s for a 60-minute meeting (fake LLM, 30 s latency)
+        if: runner.os == 'Linux'
+        env:
+          PARLEY_FAKE_LLM_DELAY_MS: '30000'
+        run: cargo test -p parley-core --locked --test notes sixty_minute -- --nocapture
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Build static desktop app
         run: npm run app:build -- --debug --ci -- --locked

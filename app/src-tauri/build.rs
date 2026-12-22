@@ -13,6 +13,14 @@ fn main() {
             "session_stop",
             "session_set_output_lang",
             "session_switch_provider",
+            "consent_status",
+            "consent_ack",
+            "session_list",
+            "session_get",
+            "session_delete",
+            "notes_get",
+            "notes_regenerate",
+            "notes_export_markdown",
         ]),
     ))
     .expect("failed to generate application permissions");

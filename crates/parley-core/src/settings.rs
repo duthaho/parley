@@ -297,10 +297,123 @@ impl Settings {
         }
         Ok(PreparedProvider { instance, http })
     }
+    /// AC15: what the consent screen names. An ack covers each named
+    /// destination, so a new profile, adapter or endpoint asks again.
+    pub fn consent_status(&self, profile_ids: &[String]) -> Result<ConsentStatus, SettingsError> {
+        let providers = self.consent_providers(profile_ids)?;
+        let known = self.acked_consents()?;
+        let acked = providers
+            .iter()
+            .all(|p| known.contains(&consent_fingerprint(p)));
+        Ok(ConsentStatus {
+            version: CONSENT_VERSION,
+            acked,
+            providers,
+        })
+    }
+    pub fn consent_ack(
+        &mut self,
+        version: u32,
+        profile_ids: &[String],
+    ) -> Result<ConsentStatus, SettingsError> {
+        if version != CONSENT_VERSION {
+            return Err(SettingsError {
+                code: "CONSENT_VERSION_MISMATCH",
+            });
+        }
+        let mut status = self.consent_status(profile_ids)?;
+        let mut acked = self.acked_consents()?;
+        for provider in &status.providers {
+            let fingerprint = consent_fingerprint(provider);
+            acked.retain(|v| v != &fingerprint);
+            acked.push(fingerprint);
+        }
+        let keep = acked.len().saturating_sub(MAX_CONSENTS);
+        acked.drain(..keep);
+        self.db.set_setting(
+            CONSENT_SETTING,
+            &serde_json::to_string(&acked).map_err(|_| invalid())?,
+        )?;
+        status.acked = true;
+        Ok(status)
+    }
+    fn acked_consents(&self) -> Result<Vec<String>, SettingsError> {
+        Ok(self
+            .db
+            .setting(CONSENT_SETTING)?
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default())
+    }
+    fn consent_providers(&self, ids: &[String]) -> Result<Vec<ConsentProvider>, SettingsError> {
+        if ids.is_empty() || ids.len() > 3 {
+            return Err(invalid());
+        }
+        let mut providers = Vec::new();
+        for id in ids {
+            let profile = self.get(id)?;
+            if providers
+                .iter()
+                .any(|p: &ConsentProvider| p.kind == profile.kind || &p.profile_id == id)
+            {
+                return Err(invalid());
+            }
+            let d = descriptor(&profile.adapter_id)?;
+            providers.push(ConsentProvider {
+                kind: profile.kind,
+                profile_id: profile.id,
+                name: profile.name,
+                adapter_id: d.id,
+                adapter_name: Label {
+                    en: d.display_name.en,
+                    vi: d.display_name.vi,
+                },
+                endpoint: profile
+                    .config
+                    .get("endpoint")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                locality: match d.locality {
+                    parley_provider_api::Locality::Cloud => "cloud",
+                    parley_provider_api::Locality::Local => "local",
+                },
+            });
+        }
+        providers.sort_by_key(|p| kind_name(p.kind));
+        Ok(providers)
+    }
     /// Call at session end, after dropping provider instances and their transports.
     pub fn end_session(&mut self) {
         self.secrets.clear_session();
     }
+}
+
+pub const CONSENT_VERSION: u32 = 2;
+const CONSENT_SETTING: &str = "consent.acked_version";
+const MAX_CONSENTS: usize = 64;
+#[derive(Serialize)]
+pub struct ConsentProvider {
+    pub kind: ProviderKind,
+    pub profile_id: String,
+    pub name: String,
+    pub adapter_id: &'static str,
+    pub adapter_name: Label,
+    pub endpoint: Option<String>,
+    pub locality: &'static str,
+}
+#[derive(Serialize)]
+pub struct ConsentStatus {
+    pub version: u32,
+    pub acked: bool,
+    pub providers: Vec<ConsentProvider>,
+}
+fn consent_fingerprint(p: &ConsentProvider) -> String {
+    format!(
+        "v{CONSENT_VERSION}|{}|{}|{}|{}",
+        kind_name(p.kind),
+        p.profile_id,
+        p.adapter_id,
+        p.endpoint.as_deref().unwrap_or("")
+    )
 }
 
 pub struct PreparedProvider {

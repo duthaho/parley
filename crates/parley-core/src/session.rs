@@ -92,6 +92,13 @@ pub enum Event {
     Ended { ended_at: u64 },
     #[serde(rename = "session.error")]
     Error { error_code: &'static str },
+    #[serde(rename = "notes.ready")]
+    NotesReady { session_id: String },
+    #[serde(rename = "notes.error")]
+    NotesFailed {
+        session_id: String,
+        error_code: &'static str,
+    },
 }
 pub type EventSink = Arc<dyn Fn(Event) -> bool + Send + Sync>;
 pub struct Source {
@@ -108,6 +115,8 @@ pub struct ProviderSelection {
     pub prepared: PreparedProvider,
     pub adapter_id: String,
     pub profile_id: String,
+    /// AC15: set from the stored ack for this destination; a switch never reaches an unconfirmed one.
+    pub consent_acked: bool,
 }
 #[derive(Clone)]
 pub struct SessionHandle {
@@ -644,6 +653,9 @@ impl Actor {
         }
     }
     async fn switch(&mut self, s: ProviderSelection) -> Result<(), SessionError> {
+        if !s.consent_acked {
+            return Err(err("CONSENT_REQUIRED"));
+        }
         let test = s.prepared.test().await;
         if !test.ok {
             return Err(err(test.error_code.unwrap_or("PROVIDER_ERROR")));

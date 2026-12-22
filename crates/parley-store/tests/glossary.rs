@@ -39,27 +39,34 @@ fn glossary_round_trip_update_duplicate_delete_and_bound() {
     assert_eq!(db.glossary_list().unwrap().len(), 499);
 }
 #[test]
-fn migration_up_down_up_preserves_profiles() {
+fn migration_up_down_up_preserves_profiles_and_consent_settings() {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch(include_str!("../migrations/001_profiles.up.sql"))
         .unwrap();
     db.execute_batch(include_str!("../migrations/002_credential_state.up.sql"))
         .unwrap();
+    db.execute_batch(include_str!("../migrations/003_settings.up.sql"))
+        .unwrap();
+    db.execute(
+        "INSERT INTO settings(key,value) VALUES('consent.acked','preserved-consent')",
+        [],
+    )
+    .unwrap();
     db.execute_batch("INSERT INTO provider_profiles(id,adapter_id,kind,name,config) VALUES('profile','test','stt','name','{}')").unwrap();
     for _ in 0..2 {
-        db.execute_batch(include_str!("../migrations/003_glossary.up.sql"))
+        db.execute_batch(include_str!("../migrations/004_glossary.up.sql"))
+            .unwrap();
+        assert_eq!(
+            db.pragma_query_value::<u32, _>(None, "user_version", |r| r.get(0))
+                .unwrap(),
+            4
+        );
+        db.execute_batch(include_str!("../migrations/004_glossary.down.sql"))
             .unwrap();
         assert_eq!(
             db.pragma_query_value::<u32, _>(None, "user_version", |r| r.get(0))
                 .unwrap(),
             3
-        );
-        db.execute_batch(include_str!("../migrations/003_glossary.down.sql"))
-            .unwrap();
-        assert_eq!(
-            db.pragma_query_value::<u32, _>(None, "user_version", |r| r.get(0))
-                .unwrap(),
-            2
         );
         assert_eq!(
             db.query_row("SELECT name FROM provider_profiles", [], |r| r
@@ -68,6 +75,15 @@ fn migration_up_down_up_preserves_profiles() {
             "name"
         );
     }
+    assert_eq!(
+        db.query_row(
+            "SELECT value FROM settings WHERE key='consent.acked'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "preserved-consent"
+    );
     let db = ProfileStore::from_connection(db).unwrap();
     assert!(db.glossary_list().unwrap().is_empty());
 }

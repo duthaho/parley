@@ -1,17 +1,34 @@
+use crate::history::{HistoryState, prepare_llm};
 use crate::settings::{SettingsState, run};
 use parley_audio::Capture;
+use parley_core::notes::NotesModel;
 use parley_core::session::{
     self, Event, ProviderSelection, SessionConfig, SessionError, SessionHandle, Source,
 };
 use parley_provider_api::{AudioSource, LanguageTag, ProviderKind};
-use parley_secrets::NativeKeychain;
 use parley_store::history::HistoryStore;
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::Arc};
-use tauri::{Manager, State, ipc::Channel};
+use tauri::{State, ipc::Channel};
 
+pub struct Active {
+    handle: SessionHandle,
+    store: HistoryStore,
+    llm: Option<NotesModel>,
+    channel: Channel<Event>,
+}
+impl Active {
+    pub fn id(&self) -> &str {
+        &self.handle.id
+    }
+}
 #[derive(Default)]
-pub struct SessionState(tokio::sync::Mutex<Option<SessionHandle>>);
+pub struct SessionState(tokio::sync::Mutex<Option<Active>>);
+impl SessionState {
+    pub async fn lock(&self) -> tokio::sync::MutexGuard<'_, Option<Active>> {
+        self.0.lock().await
+    }
+}
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CaptureInput {
@@ -31,8 +48,8 @@ pub struct StartInput {
     output_lang: LanguageTag,
     stt_profile_id: String,
     translate_profile_id: String,
+    llm_profile_id: Option<String>,
     capture: Vec<CaptureInput>,
-    consent_acked: bool,
 }
 #[derive(Serialize)]
 pub struct Started {
@@ -49,10 +66,12 @@ async fn prepare(
 ) -> Result<ProviderSelection, SessionError> {
     run(settings, move |s| {
         let profile = s.get(&id)?;
+        let consent_acked = s.consent_status(std::slice::from_ref(&id))?.acked;
         Ok(ProviderSelection {
             prepared: s.prepare(&id)?,
             adapter_id: profile.adapter_id,
             profile_id: id,
+            consent_acked,
         })
     })
     .await
@@ -63,12 +82,10 @@ pub async fn session_start(
     app: tauri::AppHandle,
     state: State<'_, SessionState>,
     settings: State<'_, SettingsState>,
+    history: State<'_, HistoryState>,
     input: StartInput,
     channel: Channel<Event>,
 ) -> Result<Started, SessionError> {
-    if !input.consent_acked {
-        return Err(error("CONSENT_REQUIRED"));
-    }
     if input.capture.is_empty() || input.capture.len() > 2 || input.meeting_langs.len() > 2 {
         return Err(error("SESSION_CONFIG_INVALID"));
     }
@@ -76,18 +93,26 @@ pub async fn session_start(
     if active.is_some() {
         return Err(error("SESSION_ACTIVE"));
     }
+    // AC15: core decides from the stored acknowledgement, never from a UI flag.
+    let mut ids = vec![
+        input.stt_profile_id.clone(),
+        input.translate_profile_id.clone(),
+    ];
+    ids.extend(input.llm_profile_id.clone());
+    let consent_acked = run(&settings, move |s| s.consent_status(&ids))
+        .await
+        .map_err(|e| error(e.code))?
+        .acked;
+    if !consent_acked {
+        return Err(error("CONSENT_REQUIRED"));
+    }
     let stt = prepare(&settings, input.stt_profile_id).await?;
     let translate = prepare(&settings, input.translate_profile_id).await?;
-    let directory = app
-        .path()
-        .app_data_dir()
-        .map_err(|_| error("STORE_ERROR"))?;
-    let store = tauri::async_runtime::spawn_blocking(move || {
-        HistoryStore::open(&directory, &NativeKeychain)
-    })
-    .await
-    .map_err(|_| error("STORE_ERROR"))?
-    .map_err(|e| error(e.code))?;
+    let llm = match input.llm_profile_id.clone() {
+        Some(id) => Some(prepare_llm(&settings, id).await?),
+        None => None,
+    };
+    let store = history.lock().await.open(&app).await?;
     let mut sources = Vec::new();
     for capture in input.capture {
         let (source, capture) = match capture {
@@ -109,47 +134,68 @@ pub async fn session_start(
     let glossary = run(&settings, |s| s.glossary_list())
         .await
         .map_err(|e| error(e.code))?;
+    let events = channel.clone();
     let handle = session::start(
         SessionConfig {
             meeting_langs: input.meeting_langs,
             output_lang: input.output_lang,
-            consent_acked: input.consent_acked,
+            consent_acked,
             glossary,
         },
         sources,
         stt,
         translate,
-        store,
-        Arc::new(move |event| channel.send(event).is_ok()),
+        store.clone(),
+        Arc::new(move |event| events.send(event).is_ok()),
     )
     .await?;
+    if let (Some(llm), Some(profile)) = (&llm, &input.llm_profile_id) {
+        store.provider(&handle.id, "llm", &llm.adapter_id, profile, 0)?;
+    }
+    history.lock().await.keep_ephemeral(&handle.id, &store);
     let response = Started {
         session_id: handle.id.clone(),
         history: handle.history.mode,
         history_reason: handle.history.reason,
     };
-    *active = Some(handle);
+    *active = Some(Active {
+        handle,
+        store,
+        llm,
+        channel,
+    });
     Ok(response)
 }
 #[tauri::command]
 pub async fn session_stop(
+    app: tauri::AppHandle,
     state: State<'_, SessionState>,
     settings: State<'_, SettingsState>,
+    history: State<'_, HistoryState>,
     session_id: String,
 ) -> Result<(), SessionError> {
     let mut active = state.0.lock().await;
-    let handle = active
+    let current = active
         .as_ref()
-        .filter(|h| h.id == session_id)
+        .filter(|a| a.handle.id == session_id)
         .ok_or(error("SESSION_NOT_FOUND"))?;
-    let result = handle.stop().await;
-    active.take();
+    let result = current.handle.stop().await;
+    let Some(ended) = active.take() else {
+        return result;
+    };
     run(&settings, |s| {
         s.end_session();
         Ok(())
     })
     .await
     .map_err(|e| error(e.code))?;
+    // AC11: notes start as soon as the session has ended; the channel stays open for notes.*.
+    if let Some(llm) = ended.llm {
+        history
+            .lock()
+            .await
+            .start_notes(app, ended.store, session_id, llm, Some(ended.channel));
+    }
     result
 }
 #[tauri::command]
@@ -161,8 +207,9 @@ pub async fn session_set_output_lang(
     let active = state.0.lock().await;
     active
         .as_ref()
-        .filter(|h| h.id == session_id)
+        .filter(|a| a.handle.id == session_id)
         .ok_or(error("SESSION_NOT_FOUND"))?
+        .handle
         .set_output_lang(lang)
         .await
 }
@@ -175,10 +222,11 @@ pub async fn session_switch_provider(
     profile_id: String,
 ) -> Result<(), SessionError> {
     let active = state.0.lock().await;
-    let handle = active
+    let handle = &active
         .as_ref()
-        .filter(|h| h.id == session_id)
-        .ok_or(error("SESSION_NOT_FOUND"))?;
+        .filter(|a| a.handle.id == session_id)
+        .ok_or(error("SESSION_NOT_FOUND"))?
+        .handle;
     let selection = prepare(&settings, profile_id).await?;
     let actual = match &selection.prepared.instance {
         parley_provider_api::ProviderInstance::Stt(_) => ProviderKind::Stt,
