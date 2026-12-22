@@ -20,6 +20,7 @@ vi.mock('./lib/overlay', () => ({
 vi.mock('./lib/session', () => ({
   tauriSessionApi: {
     start: vi.fn(), stop: vi.fn(), setOutputLang: vi.fn(), switchProvider: vi.fn(),
+    consentStatus: vi.fn(), consentAck: vi.fn(),
   },
 }));
 
@@ -33,9 +34,29 @@ const adapters: AdapterView[] = ['stt', 'translate'].map((kind) => ({
 }));
 let profiles: ProfileView[];
 let component: ReturnType<typeof mount> | undefined;
+let acked: Set<string>;
+
+// Mirrors core: an ack covers a profile at its current endpoint.
+function consentStatus(ids: string[]) {
+  const chosen = ids.map((id) => profiles.find((p) => p.id === id)!);
+  return {
+    version: 1,
+    acked: chosen.every((p) => acked.has(`${p.id}|${String(p.config.endpoint)}`)),
+    providers: chosen.map((p) => ({
+      kind: p.kind, profile_id: p.id, name: p.name, adapter_id: p.adapter_id,
+      adapter_name: { en: p.adapter_id, vi: p.adapter_id }, endpoint: String(p.config.endpoint), locality: 'cloud' as const,
+    })),
+  };
+}
 
 beforeEach(() => {
   profiles = [];
+  acked = new Set();
+  vi.mocked(tauriSessionApi.consentStatus).mockImplementation(async (ids) => consentStatus(ids));
+  vi.mocked(tauriSessionApi.consentAck).mockImplementation(async (_version, ids) => {
+    for (const p of consentStatus(ids).providers) acked.add(`${p.profile_id}|${p.endpoint}`);
+    return consentStatus(ids);
+  });
   vi.mocked(tauriSettingsApi.adapters).mockImplementation(async () => adapters);
   vi.mocked(tauriSettingsApi.listProfiles).mockImplementation(async () => structuredClone(profiles));
   vi.mocked(tauriSettingsApi.saveProfile).mockImplementation(async (input) => {
@@ -118,10 +139,7 @@ it('shows an edited destination and requires fresh consent before starting', asy
     has_secret: false, secret_error: null, allow_insecure_network: false,
   }));
   await render();
-  const consent = field('I understand') as HTMLInputElement;
-  consent.checked = true;
-  consent.dispatchEvent(new Event('change', { bubbles: true }));
-  flushSync();
+  await click('I understand and agree');
   await click('Providers');
   await click('Edit');
   type('endpoint', 'https://replacement.example.com');
@@ -130,7 +148,7 @@ it('shows an edited destination and requires fresh consent before starting', asy
 
   expect(profiles.find((p) => p.kind === 'stt')?.config.endpoint).toBe('https://replacement.example.com');
   expect.soft(document.querySelector('main.session')?.textContent).toContain('https://replacement.example.com');
-  expect.soft((field('I understand') as HTMLInputElement).checked).toBe(false);
+  expect.soft(button('I understand and agree')).toBeTruthy();
 });
 
 it('keeps the running session and transcript when visiting Providers and returning', async () => {
@@ -145,10 +163,7 @@ it('keeps the running session and transcript when visiting Providers and returni
     return { session_id: 'meeting', history: 'ephemeral', history_reason: 'KEYCHAIN_UNAVAILABLE' };
   });
   await render();
-  const consent = field('I understand') as HTMLInputElement;
-  consent.checked = true;
-  consent.dispatchEvent(new Event('change', { bubbles: true }));
-  flushSync();
+  await click('I understand and agree');
   await click('Start captions');
   emit({
     type: 'caption.final', segment_tmp_id: 'utterance', segment_id: 'segment', session_id: 'meeting',
@@ -176,10 +191,7 @@ it('refreshes profiles saved during a running session without stopping it or los
     return { session_id: 'meeting', history: 'ephemeral', history_reason: 'KEYCHAIN_UNAVAILABLE' };
   });
   await render();
-  const consent = field('I understand') as HTMLInputElement;
-  consent.checked = true;
-  consent.dispatchEvent(new Event('change', { bubbles: true }));
-  flushSync();
+  await click('I understand and agree');
   await click('Start captions');
   emit({
     type: 'caption.final', segment_tmp_id: 'utterance', segment_id: 'segment', session_id: 'meeting',

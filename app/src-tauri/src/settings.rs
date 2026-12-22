@@ -1,5 +1,6 @@
 use parley_core::settings::{
-    AdapterView, ConnectionTest, ProfileView, SaveProfile, SavedProfile, Settings, SettingsError,
+    AdapterView, ConnectionTest, ConsentStatus, ProfileView, SaveProfile, SavedProfile, Settings,
+    SettingsError,
 };
 use parley_secrets::NativeKeychain;
 use std::sync::{Arc, Mutex};
@@ -74,4 +75,19 @@ pub async fn provider_profile_test(
     let prepared = run(&state, move |s| s.prepare(&id)).await?;
     // No settings lock is held during network IO.
     Ok(prepared.test().await)
+}
+#[tauri::command]
+pub async fn consent_status(
+    state: State<'_, SettingsState>,
+    profile_ids: Vec<String>,
+) -> Result<ConsentStatus, SettingsError> {
+    run(&state, move |s| s.consent_status(&profile_ids)).await
+}
+#[tauri::command]
+pub async fn consent_ack(
+    state: State<'_, SettingsState>,
+    version: u32,
+    profile_ids: Vec<String>,
+) -> Result<ConsentStatus, SettingsError> {
+    run(&state, move |s| s.consent_ack(version, &profile_ids)).await
 }

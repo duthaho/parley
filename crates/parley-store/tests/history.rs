@@ -173,6 +173,17 @@ fn isolated_history_migration_up_down_up() {
             .unwrap(),
         1
     );
+    db.execute_batch(include_str!("../migrations/002_history_notes.up.sql"))
+        .unwrap();
+    db.execute_batch(include_str!("../migrations/002_history_notes.down.sql"))
+        .unwrap();
+    db.execute_batch(include_str!("../migrations/002_history_notes.up.sql"))
+        .unwrap();
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+            .unwrap(),
+        2
+    );
 }
 
 #[test]
@@ -205,5 +216,41 @@ fn newer_reader_requirement_is_rejected_before_migration_writes() {
         Some("STORE_MIGRATION_FAILED")
     );
     assert_eq!(std::fs::read(dir.join("history.db")).unwrap(), before);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn version_one_history_gains_notes_table_and_keeps_sessions() {
+    let dir = directory();
+    let vault = Vault::default();
+    let store = HistoryStore::open(&dir, &vault).unwrap();
+    store.begin("old", 1, "[\"en\"]", "vi").unwrap();
+    store.end("old", 2).unwrap();
+    drop(store);
+    let db = rusqlite::Connection::open(dir.join("history.db")).unwrap();
+    let key = vault.read("db-key").unwrap();
+    db.execute_batch(&format!("PRAGMA key=\"x'{}'\";", key.as_str()))
+        .unwrap();
+    db.execute_batch(include_str!("../migrations/002_history_notes.down.sql"))
+        .unwrap();
+    db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+        .unwrap();
+    drop(db);
+    let store = HistoryStore::open(&dir, &vault).unwrap();
+    assert_eq!(store.status().mode, "persistent");
+    assert_eq!(store.sessions().unwrap()[0].session_id, "old");
+    store
+        .put_notes(
+            "old",
+            &parley_store::history::StoredNotes {
+                schema_version: 1,
+                content: "{}".into(),
+                adapter_id: "fake".into(),
+                created_at: 3,
+            },
+        )
+        .unwrap();
+    assert!(store.session("old").unwrap().has_notes);
+    drop(store);
     std::fs::remove_dir_all(dir).unwrap();
 }

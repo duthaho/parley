@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use parley_core::{MetadataEvent, log_metadata};
 use tauri::Manager;
+mod history;
 mod session;
 mod settings;
 
@@ -8,6 +9,8 @@ fn main() -> std::process::ExitCode {
     parley_providers::link_adapters();
     log_metadata(MetadataEvent::AppStarted);
     let result = tauri::Builder::default()
+        // Used from Rust only for the export save dialog; no dialog permission is granted to any window.
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             settings::provider_adapters,
             settings::provider_profile_save,
@@ -18,6 +21,14 @@ fn main() -> std::process::ExitCode {
             session::session_stop,
             session::session_set_output_lang,
             session::session_switch_provider,
+            settings::consent_status,
+            settings::consent_ack,
+            history::session_list,
+            history::session_get,
+            history::session_delete,
+            history::notes_get,
+            history::notes_regenerate,
+            history::notes_export_markdown,
         ])
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
@@ -27,6 +38,7 @@ fn main() -> std::process::ExitCode {
         .setup(|app| {
             settings::initialize(app)?;
             app.manage(session::SessionState::default());
+            app.manage(history::HistoryState::default());
             for window in &app.config().app.windows {
                 tauri::WebviewWindowBuilder::from_config(app, window)?
                     .on_navigation(|url| {

@@ -42,7 +42,7 @@ impl ProfileStore {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(storage)?;
-        if version > 2 {
+        if version > 3 {
             return Err(ConfigError {
                 code: "CONFIG_VERSION_UNSUPPORTED",
             });
@@ -53,6 +53,10 @@ impl ProfileStore {
         }
         if version < 2 {
             db.execute_batch(include_str!("../migrations/002_credential_state.up.sql"))
+                .map_err(storage)?;
+        }
+        if version < 3 {
+            db.execute_batch(include_str!("../migrations/003_settings.up.sql"))
                 .map_err(storage)?;
         }
         Ok(Self(db))
@@ -84,6 +88,23 @@ impl ProfileStore {
             .execute(
                 "UPDATE provider_profiles SET credential_error=?2 WHERE id=?1",
                 params![id, error],
+            )
+            .map_err(storage)?;
+        Ok(())
+    }
+    pub fn setting(&self, key: &str) -> Result<Option<String>, ConfigError> {
+        self.0
+            .query_row("SELECT value FROM settings WHERE key=?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(storage)
+    }
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), ConfigError> {
+        self.0
+            .execute(
+                "INSERT INTO settings VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![key, value],
             )
             .map_err(storage)?;
         Ok(())
