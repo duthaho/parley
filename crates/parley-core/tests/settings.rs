@@ -279,12 +279,24 @@ fn config_migration_up_down_up_and_future_schema_guard() {
         "../../parley-store/migrations/002_credential_state.up.sql"
     ))
     .unwrap();
+    db.execute_batch(include_str!(
+        "../../parley-store/migrations/003_settings.up.sql"
+    ))
+    .unwrap();
+    db.execute_batch(include_str!(
+        "../../parley-store/migrations/003_settings.down.sql"
+    ))
+    .unwrap();
+    db.execute_batch(include_str!(
+        "../../parley-store/migrations/003_settings.up.sql"
+    ))
+    .unwrap();
     assert_eq!(
         db.pragma_query_value::<u32, _>(None, "user_version", |r| r.get(0))
             .unwrap(),
-        2
+        3
     );
-    db.pragma_update(None, "user_version", 3).unwrap();
+    db.pragma_update(None, "user_version", 4).unwrap();
     assert_eq!(
         ProfileStore::from_connection(db).err().unwrap().code,
         "CONFIG_VERSION_UNSUPPORTED"
@@ -382,5 +394,91 @@ fn failed_credential_update_and_interrupted_acknowledgement_remain_blocked_after
     );
     drop(settings);
     drop(external);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn consent_names_providers_survives_restart_and_lapses_when_destination_changes() {
+    let directory = std::env::current_dir()
+        .unwrap()
+        .join("output")
+        .join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("config.db");
+    let backend = Fake::default();
+    let mut settings = Settings::open(&path, Box::new(backend.clone())).unwrap();
+    let mut first = input("ok");
+    first.config = json!({"mode": "ok", "endpoint": "https://llm.example/v1"});
+    let id = settings.save(first).unwrap().id;
+    let ids = vec![id.clone()];
+
+    let status = settings.consent_status(&ids).unwrap();
+    assert!(!status.acked);
+    assert_eq!(status.version, CONSENT_VERSION);
+    let view = serde_json::to_value(&status).unwrap();
+    assert_eq!(view["providers"][0]["name"], "Personal");
+    assert_eq!(view["providers"][0]["kind"], "llm");
+    assert_eq!(view["providers"][0]["adapter_name"]["vi"], "Thử");
+    assert_eq!(view["providers"][0]["endpoint"], "https://llm.example/v1");
+    assert_eq!(view["providers"][0]["locality"], "cloud");
+    assert!(!view.to_string().contains("marker-private"));
+
+    assert_eq!(
+        settings
+            .consent_ack(CONSENT_VERSION + 1, &ids)
+            .err()
+            .unwrap()
+            .code,
+        "CONSENT_VERSION_MISMATCH"
+    );
+    assert!(settings.consent_ack(CONSENT_VERSION, &ids).unwrap().acked);
+    drop(settings);
+
+    let mut settings = Settings::open(&path, Box::new(backend.clone())).unwrap();
+    assert!(
+        settings.consent_status(&ids).unwrap().acked,
+        "ack survives restart"
+    );
+
+    let mut renamed = input("ok");
+    renamed.id = Some(id.clone());
+    renamed.name = "Renamed".into();
+    renamed.secrets = None;
+    renamed.config = json!({"mode": "ok", "endpoint": "https://llm.example/v1"});
+    settings.save(renamed).unwrap();
+    assert!(
+        settings.consent_status(&ids).unwrap().acked,
+        "renaming keeps the destination"
+    );
+
+    let mut moved = input("ok");
+    moved.id = Some(id.clone());
+    moved.secrets = None;
+    moved.config = json!({"mode": "ok", "endpoint": "https://other.example/v1"});
+    settings.save(moved).unwrap();
+    assert!(
+        !settings.consent_status(&ids).unwrap().acked,
+        "a new endpoint asks again"
+    );
+
+    let other = settings.save(input("ok")).unwrap().id;
+    assert!(
+        !settings
+            .consent_status(std::slice::from_ref(&other))
+            .unwrap()
+            .acked,
+        "a new profile asks again"
+    );
+    assert_eq!(
+        settings
+            .consent_status(&[id.clone(), other])
+            .err()
+            .unwrap()
+            .code,
+        "PROVIDER_CONFIG_INVALID",
+        "one profile per kind"
+    );
+    assert!(settings.consent_status(&[]).is_err());
+    drop(settings);
     std::fs::remove_dir_all(directory).unwrap();
 }
