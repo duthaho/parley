@@ -40,3 +40,27 @@ it('handles request failures without raw error text', async () => {
   expect(document.body.textContent).toContain('invalid response'); expect(document.body.textContent).not.toContain('secret-marker');
   expect(button('Catch me up').disabled).toBe(false);
 });
+
+it('does not display a reply for an intent edited while the request is pending', async () => {
+  const service = api();
+  let resolveReply!: (result: { suggestions: string[] }) => void;
+  service.reply = vi.fn(() => new Promise<{ suggestions: string[] }>((resolve) => { resolveReply = resolve; }));
+  component = mount(AssistPanel, {target:document.body, props:{sessionId:'s',active:true,enabled:true,event:null,t:translator('en'),isLinux:false,api:service}});
+  const intent = document.querySelector('textarea')!;
+  intent.value = 'Approve the release';
+  intent.dispatchEvent(new Event('input', {bubbles:true}));
+  flushSync();
+  document.querySelector('form')!.dispatchEvent(new Event('submit', {bubbles:true,cancelable:true}));
+  await settle();
+  expect(service.reply).toHaveBeenCalledWith('s', 'Approve the release', 'en', 'en');
+
+  intent.value = 'Do not approve the release';
+  intent.dispatchEvent(new Event('input', {bubbles:true}));
+  flushSync();
+  resolveReply({suggestions:['I approve the release.', 'Please proceed with the release.']});
+  await settle();
+
+  expect(intent.value).toBe('Do not approve the release');
+  expect(document.querySelectorAll('.content')).toHaveLength(0);
+  expect(button('Suggest replies').disabled).toBe(false);
+});
