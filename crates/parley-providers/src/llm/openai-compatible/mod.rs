@@ -165,4 +165,15 @@ mod tests {
             task.await.unwrap();
         }
     }
+    #[tokio::test]
+    async fn rejects_invalid_request_bounds_before_network_io() {
+        let model=adapter("http://127.0.0.1:1/v1".into(),false);
+        for (tokens,bytes) in [(0,1),(8193,1),(2048,262145)] {
+            let mut req=request();req.max_tokens=tokens;
+            req.messages[0].content="x".repeat(bytes);
+            let error=model.complete(req).await.err().unwrap();
+            assert_eq!(error.kind,ProviderErrorKind::InvalidConfig);
+        }
+    }
+
 }

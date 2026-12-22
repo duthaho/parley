@@ -3,8 +3,8 @@
   import type { Translate } from '../lib/i18n';
   import { errorCode } from '../lib/ipc';
   import { tauriAssistApi, type AssistApi, type AssistEvent } from '../lib/session';
-  interface Props { sessionId: string; active: boolean; enabled: boolean; event: AssistEvent | null; t: Translate; isLinux: boolean; api?: AssistApi }
-  let { sessionId, active, enabled, event, t, isLinux, api = tauriAssistApi }: Props = $props();
+  interface Props { sessionId: string; active: boolean; enabled: boolean; event: AssistEvent | null; t: Translate; isLinux: boolean; api?: AssistApi; provider?: string }
+  let { sessionId, active, enabled, event, t, isLinux, api = tauriAssistApi, provider = '' }: Props = $props();
   let minutes = $state(3);
   let intent = $state('');
   let lang = $state('en');
@@ -52,7 +52,7 @@
 <section class="panel assist" aria-label={t('assistTitle')}>
   <h2>{t('assistTitle')}</h2>
   {#if isLinux}<p class="hint">{t('assistLinux')}</p>{/if}
-  {#if !enabled}<p role="note">{t('assistNoProfile')}</p>{/if}
+  {#if !enabled}<p role="note">{t('assistNoProfile')}</p>{:else}<p>{t('assistConsent', { provider })}</p>{/if}
   <fieldset disabled={!enabled || !active}>
     <label for="assist-minutes">{t('assistMinutes')}</label>
     <input id="assist-minutes" type="number" min="1" max="30" bind:value={minutes} />

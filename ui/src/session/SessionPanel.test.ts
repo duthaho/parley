@@ -225,9 +225,9 @@ describe('SessionPanel', () => {
     const onopensession = vi.fn();
     await render({ session: api, onopensession });
     expect(document.body.textContent).toContain('You have confirmed these destinations.');
-    choose(byLabel('Notes model'), 'llm1');
+    choose(byLabel('Assistant and notes model'), 'llm1');
     await settle();
-    expect(document.querySelector('.consent')!.textContent).toContain('Notes — receives the full transcript after the meeting');
+    expect(document.querySelector('.consent')!.textContent).toContain('Assistant and notes — receives recent transcript and typed intent on request, and the full transcript after the meeting');
     expect(document.querySelector('.consent')!.textContent).toContain('https://notes.example.com/v1');
     await startSession();
     expect(api.start.mock.calls[0][0].llm_profile_id).toBe('llm1');
@@ -242,14 +242,14 @@ describe('SessionPanel', () => {
   it('reports a notes failure and points to History', async () => {
     const { api, emit } = sessionApi({}, new Set(['stt1', 'tr1', 'llm1']));
     await render({ session: api });
-    choose(byLabel('Notes model'), 'llm1');
+    choose(byLabel('Assistant and notes model'), 'llm1');
     await settle();
     button('Start captions').click();
     await settle();
     button('Stop').click();
     await settle();
     emit({ type: 'notes.error', session_id: 'sess', error_code: 'LLM_OUTPUT_INVALID' });
-    expect(document.querySelector('.notes-status [role="alert"]')?.textContent).toContain('The model returned notes in an unexpected format.');
+    expect(document.querySelector('.notes-status [role="alert"]')?.textContent).toContain('The assistant returned an invalid response. Try again.');
     expect(button('Open in History')).toBeTruthy();
   });
 
@@ -261,7 +261,7 @@ describe('SessionPanel', () => {
       return { session_id: `session-${callbacks.length}`, history: 'persistent', history_reason: null };
     });
     await render({ session: api });
-    choose(byLabel('Notes model'), 'llm1');
+    choose(byLabel('Assistant and notes model'), 'llm1');
     await settle();
 
     for (let i = 0; i < 2; i++) {
@@ -482,15 +482,17 @@ describe('SessionPanel', () => {
 });
 
 it('shows only the matching catch-up event, preserves captions, and reports assistant errors', async () => {
-  const { api, emit } = sessionApi();
+  const profiles=[...defaultProfiles, profile('assistant1','llm','Assistant','https://assistant.example/v1')];
+  const {api,emit}=sessionApi();
+  Object.assign(api,consentFor(profiles,new Set(['stt1','tr1'])));
   const catchup = vi.spyOn(tauriAssistApi, 'catchup').mockResolvedValue({ request_id: 'request-1' });
-  await render({ session: api, settings: settingsApi([...defaultProfiles, profile('llm1', 'llm', 'Assistant', 'https://assistant.example/v1')]) });
-  check(byLabel('I understand'));
-  choose(byLabel('Assistant profile'), 'llm1');
-  expect(byLabel<HTMLInputElement>('I understand').checked).toBe(false);
+  await render({ session: api, settings: settingsApi(profiles) });
+  choose(byLabel('Assistant and notes model'),'assistant1');
+  await settle();
+  expect(button('I understand and agree')).toBeTruthy();
   expect(document.body.textContent).toContain('https://assistant.example/v1');
   await startSession();
-  expect(api.start.mock.calls[0][0].llm_profile_id).toBe('llm1');
+  expect(api.start.mock.calls[0][0].llm_profile_id).toBe('assistant1');
   button('Catch me up').click(); await settle();
   emit({ type:'assist.done',request_id:'stale',output:{summary:'Wrong request',points:['bad']} });
   expect(document.body.textContent).not.toContain('Wrong request');
@@ -504,4 +506,16 @@ it('shows only the matching catch-up event, preserves captions, and reports assi
   expect(document.body.textContent).toContain('invalid response');
   expect(button('Catch me up').disabled).toBe(false);
   catchup.mockRestore();
+});
+
+it('keeps captions running when the selected assistant cannot be prepared', async () => {
+  const {api}=sessionApi({assist_error:'PROVIDER_AUTH'});
+  await render({session:api});
+  choose(byLabel('Assistant and notes model'),'llm1'); await settle();
+  await startSession();
+  expect(button('Stop')).toBeTruthy();
+  expect(document.querySelector('.assist fieldset')?.hasAttribute('disabled')).toBe(true);
+  button('Stop').click(); await settle();
+  expect(api.stop).toHaveBeenCalledWith('sess');
+  expect(document.querySelector('.notes-status')?.textContent ?? '').not.toContain('Writing bilingual notes');
 });

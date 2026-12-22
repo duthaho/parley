@@ -233,7 +233,7 @@
     if (!session) return;
     actionError = '';
     phase = 'stopping';
-    const withNotes = llmId !== '';
+    const withNotes = llmId !== '' && !session.assist_error;
     try {
       await sessionApi.stop(session.session_id);
     } catch (error) {
@@ -618,7 +618,7 @@
         {#if session}
           {#if session.assist_error}<p role="alert">{t.error(session.assist_error)}</p>{/if}
           {#key session.session_id}
-            <AssistPanel sessionId={session.session_id} active={phase === 'running'} enabled={!!llmId} event={assistEvent} {t} {isLinux} />
+            <AssistPanel sessionId={session.session_id} active={phase === 'running'} enabled={!!llmId && !session.assist_error} provider={String(profileById.get(llmId)?.config.endpoint ?? profileById.get(llmId)?.name ?? llmId)} event={assistEvent} {t} {isLinux} />
           {/key}
         {/if}
         <h2>{t('transcript')}</h2>

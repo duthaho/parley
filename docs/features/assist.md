@@ -7,8 +7,11 @@ request. A missing/unavailable assistant leaves captions running. A failed
 profile preparation is returned as `Started.assist_error`; restart after fixing
 its settings. There is no automatic sending, pasting, speech or tool execution.
 
-The assistant is a panel in the main window. The whole main window uses
-`contentProtected`, like the caption overlay, on macOS/Windows. Linux has a
+The assistant is a panel in the main window. Before a session selecting an LLM exposes the assistant panel, Rust enables
+content protection on the main window on macOS/Windows and keeps it enabled
+for that window lifetime, including ended-session results. The empty startup
+window remains capturable so native startup smoke can collect its screenshot.
+The caption overlay is always content-protected. Linux has a
 permanent screen-share warning. All results are plain text, including HTML and
 Markdown supplied by a model. Each suggestion has one copy button. Clipboard
 writes use the official Tauri clipboard-manager plugin with only write-text
@@ -28,20 +31,24 @@ support strict `response_format.json_schema`. Core always validates JSON again,
 including when the provider supports structured output. Existing ProviderHttp
 TLS, redirect, endpoint consent, secret and redaction policies apply. The new `tauri-plugin-clipboard-manager` dependency provides
 native text copying across all three desktop OSes. Its Windows transitive
-dependencies `clipboard-win` and `error-code` use BSL-1.0, which is outside
-the current allowlist and needs explicit approval before release. The PR does
-not change the license policy. The desktop also reuses the
+dependencies `clipboard-win 5.5.0` and `error-code 3.4.0` use BSL-1.0; approval
+is restricted to these exact versions in `deny.toml`. The desktop also reuses the
 existing workspace `serde_json` dependency for command responses.
+BSL-1.0 exceptions for those two exact package versions were approved by
+duthaho on DUTH-258 (2026-12-22); the general license allowlist is unchanged.
 
-`parley_core::llm::structured(model, instruction, data, schema, deadline)` is the
-shared boundary for assist and DUTH-259 notes. Callers supply a fixed instruction
+`parley_core::llm::structured(model, instruction, data, schema, deadline)` runs
+assist. Notes and assist share `llm::untrusted_block`, `llm::validate_request`
+and `llm::complete_json` for delimiters, input limits, streamed output limits
+and JSON schema validation; notes retain their existing 64 KiB core output
+cap plus citation, owner and content-length validation. Callers supply a fixed instruction
 and a core-owned schema. JSON data is enclosed in `<meeting_data>` delimiters;
 angle brackets in data are escaped to JSON Unicode escapes so dictated closing
 markers cannot terminate the data block. The fixed system message declares all
 data untrusted. Requests expose no tool/function fields. The adapter rejects
 responses containing function/tool calls or truncated completions.
 
-Core bounds raw output to 32 KiB, validates schema and nonblank strings before
+Assist bounds raw output to 32 KiB, validates schema and nonblank strings before
 returning or persisting any result, and retries invalid JSON/schema once. Both
 attempts and the full completion stream share one deadline. Errors contain only
 stable codes, never provider text. No prompt, transcript or output is logged.
@@ -63,7 +70,10 @@ review text before copying it.
   Returns 2–3 nonblank suggestions, at most 600 Unicode characters each.
 - Errors: `LLM_PROFILE_REQUIRED`, `LLM_OUTPUT_INVALID`, `ASSIST_BUSY`,
   `ASSIST_INPUT_INVALID`, `ASSIST_NO_CONTEXT`, `ASSIST_CONTEXT_TOO_LARGE`,
-  existing session/store/provider codes. All have Vietnamese/English UI text.
+  `ASSIST_WINDOW_PROTECTION_FAILED` when a supported OS cannot protect the
+  assistant window before a session starts, `LLM_INPUT_INVALID` for oversized
+  or invalid model requests (distinct from
+  provider/profile configuration errors), and existing session/store/provider codes. All have Vietnamese/English UI text.
 
 Two separate assistant tasks at most per active session; excess work fails
 immediately. Network waits run outside the caption actor, with 5 s catch-up and
@@ -75,12 +85,12 @@ capabilities permit these commands; the caption overlay cannot invoke them.
 `SessionStore::segments_since` returns committed source segments overlapping the
 requested time window and their successful translations, isolated by session,
 ordered by start time and sequence. Snapshots are bounded to 2,000 segments and
-120 KiB source text; encoded prompts are bounded to 240 KiB. Excess context is
+120,000 bytes of source text; encoded prompts are bounded to 240,000 bytes. Excess context is
 reported explicitly instead of silently dropping it. Notes can use the same
 interface and structured LLM boundary.
 
-Append-only migration `002_assists.up.sql` adds the design's assists table,
-foreign-key cascade and schema version 2. Validated results alone are stored.
+Append-only migration `003_history_assists.up.sql` adds the design's assists table,
+foreign-key cascade and schema version 3. Validated results alone are stored.
 Persistent and ephemeral stores run the identical migrations. The down migration
 is for isolated development verification only: it drops assist results while
 preserving sessions/transcript. The application never runs down migrations;
@@ -100,3 +110,15 @@ Mock response timings do not establish AC9/AC10 on reference hardware. No paid
 provider measurement was performed for this PR. DUTH-262 owns formal latency
 measurement (from click to fully rendered output) and native clipboard/capture
 verification on macOS, Windows and Ubuntu.
+
+The native adapter has a fixed 5 s timeout per request. DUTH-262 should measure
+its interaction with catch-up's 5 s total budget (including one schema retry)
+and reply's 4 s total budget from click to final render. These deadlines bound
+work; they do not establish real-provider latency on reference machines.
+
+The assistant and notes use the same session LLM model and the stored provider
+consent acknowledgement. An unavailable LLM is reported in `Started.assist_error`
+while captions keep running; history and consent behavior from DUTH-259 is
+preserved. Assist migration version 3 follows the already-shipped notes migration
+version 2 without modifying that migration. Deleting a session cascades both
+notes and assist content.

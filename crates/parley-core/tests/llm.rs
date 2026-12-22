@@ -182,3 +182,71 @@ async fn oversized_and_non_json_responses_are_never_exposed() {
         assert_eq!(m.calls.load(Ordering::Relaxed), 2);
     }
 }
+
+#[test]
+fn core_reports_request_limits_separately_from_profile_configuration() {
+    for (tokens, bytes) in [(0, 1), (8193, 1), (2048, 262145)] {
+        let request = ChatRequest {
+            messages: vec![ChatMessage {
+                role: ChatRole::User,
+                content: "x".repeat(bytes),
+            }],
+            max_tokens: tokens,
+            json_schema: None,
+        };
+        assert_eq!(
+            validate_request(&request).unwrap_err().code,
+            "LLM_INPUT_INVALID"
+        );
+    }
+    let request = ChatRequest {
+        messages: vec![ChatMessage {
+            role: ChatRole::User,
+            content: "x".repeat(262144),
+        }],
+        max_tokens: 8192,
+        json_schema: None,
+    };
+    assert!(validate_request(&request).is_ok());
+}
+
+#[tokio::test]
+async fn oversized_complete_request_is_rejected_before_contacting_model() {
+    let m = model(vec![]);
+    let result = structured(
+        &m,
+        &"x".repeat(262145),
+        &json!({}),
+        &reply_schema(),
+        Duration::from_secs(4),
+    )
+    .await;
+    assert_eq!(result.unwrap_err().code, "LLM_INPUT_INVALID");
+    assert_eq!(m.calls.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn every_object_in_assist_and_notes_schema_is_strict() {
+    fn strict(schema: &Value) {
+        if schema["type"] == "object" {
+            assert_eq!(schema["additionalProperties"], false);
+            let props = schema["properties"].as_object().unwrap();
+            let required = schema["required"].as_array().unwrap();
+            assert_eq!(props.len(), required.len());
+            for (name, property) in props {
+                assert!(required.iter().any(|v| v == name));
+                strict(property);
+            }
+        }
+        if let Some(items) = schema.get("items") {
+            strict(items);
+        }
+    }
+    for schema in [
+        catchup_schema(),
+        reply_schema(),
+        parley_core::notes::output_schema(&["en".into(), "vi".into()]),
+    ] {
+        strict(&schema);
+    }
+}

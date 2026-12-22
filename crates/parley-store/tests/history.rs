@@ -182,8 +182,6 @@ fn isolated_history_migration_up_down_up() {
     );
     db.execute_batch(include_str!("../migrations/002_history_notes.up.sql"))
         .unwrap();
-    db.execute_batch(include_str!("../migrations/003_history_assists.down.sql"))
-        .unwrap();
     db.execute_batch(include_str!("../migrations/002_history_notes.down.sql"))
         .unwrap();
     db.execute_batch(include_str!("../migrations/002_history_notes.up.sql"))
@@ -239,6 +237,8 @@ fn version_one_history_gains_notes_table_and_keeps_sessions() {
     let db = rusqlite::Connection::open(dir.join("history.db")).unwrap();
     let key = vault.read("db-key").unwrap();
     db.execute_batch(&format!("PRAGMA key=\"x'{}'\";", key.as_str()))
+        .unwrap();
+    db.execute_batch(include_str!("../migrations/003_history_assists.down.sql"))
         .unwrap();
     db.execute_batch(include_str!("../migrations/002_history_notes.down.sql"))
         .unwrap();
@@ -370,5 +370,51 @@ fn assist_queries_isolate_sessions_and_survive_persistent_reopen() {
             );
         }
     }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn version_two_history_gains_assists_without_changing_notes() {
+    use parley_store::history::{Assist, SessionStore, StoredNotes};
+    let dir = directory();
+    let vault = Vault::default();
+    let store = HistoryStore::open(&dir, &vault).unwrap();
+    store.begin("v2", 0, "[]", "en").unwrap();
+    store
+        .put_notes(
+            "v2",
+            &StoredNotes {
+                schema_version: 1,
+                content: r#"{"summary":"keep existing notes"}"#.into(),
+                adapter_id: "test".into(),
+                created_at: 1,
+            },
+        )
+        .unwrap();
+    store.end("v2", 2).unwrap();
+    drop(store);
+    let db = rusqlite::Connection::open(dir.join("history.db")).unwrap();
+    let key = vault.read("db-key").unwrap();
+    db.execute_batch(&format!("PRAGMA key=\"x'{}'\";", key.as_str()))
+        .unwrap();
+    db.execute_batch(include_str!("../migrations/003_history_assists.down.sql"))
+        .unwrap();
+    drop(db);
+    let store = HistoryStore::open(&dir, &vault).unwrap();
+    assert_eq!(
+        store.notes("v2").unwrap().unwrap().content,
+        r#"{"summary":"keep existing notes"}"#
+    );
+    store
+        .record_assist(&Assist {
+            id: "new".into(),
+            session_id: "v2".into(),
+            kind: "reply".into(),
+            input: Some("yes".into()),
+            output: r#"{"suggestions":["yes","sure"]}"#.into(),
+            created_at: 3,
+        })
+        .unwrap();
+    drop(store);
     std::fs::remove_dir_all(dir).unwrap();
 }
