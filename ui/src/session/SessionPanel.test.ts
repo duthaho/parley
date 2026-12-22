@@ -2,7 +2,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { OverlaySnapshot } from '../lib/captions';
 import { translator } from '../lib/i18n';
-import type { ProfileView, SettingsApi } from '../lib/ipc';
+import type { Locale, ProfileView, SettingsApi } from '../lib/ipc';
 import type { OverlayHost } from '../lib/overlay';
 import type { SessionApi, SessionEvent, Started, StartInput } from '../lib/session';
 import SessionPanel from './SessionPanel.svelte';
@@ -73,14 +73,14 @@ async function settle() {
   }
 }
 
-async function render(opts: { settings?: SettingsApi; session?: SessionApi; overlay?: OverlayHost; isLinux?: boolean; onopenproviders?: () => void } = {}) {
+async function render(opts: { settings?: SettingsApi; session?: SessionApi; overlay?: OverlayHost; isLinux?: boolean; onopenproviders?: () => void; locale?: Locale } = {}) {
   component = mount(SessionPanel, {
     target: document.body,
     props: {
       settingsApi: opts.settings ?? settingsApi(),
       sessionApi: opts.session ?? sessionApi().api,
       overlay: opts.overlay ?? overlayHost().host,
-      t: translator('en'),
+      t: translator(opts.locale ?? 'en'),
       isLinux: opts.isLinux ?? true,
       onopenproviders: opts.onopenproviders ?? (() => undefined),
     },
@@ -125,6 +125,26 @@ async function startSession() {
 }
 
 describe('SessionPanel', () => {
+  for (const [locale, sttFields, translationFields, acknowledgment] of [
+    ['en', ['audio', 'glossary', 'aliases'], ['text', 'context', 'glossary'], ['glossary', 'context']],
+    ['vi', ['audio', 'thuật ngữ', 'cách gọi khác'], ['văn bản', 'ngữ cảnh', 'thuật ngữ'], ['thuật ngữ', 'ngữ cảnh']],
+  ] as const) {
+    it(`discloses glossary and context transmission in the ${locale} consent`, async () => {
+      await render({ locale });
+      const consent = document.querySelector('.consent')!;
+      const sentences = consent.querySelector('p')!.textContent!.toLowerCase().split(/(?<=\.)\s+/);
+      const speech = sentences.find((s) => s.includes('wss://stt.example.com'))!;
+      const translation = sentences.find((s) => s.includes('https://llm.example.com/v1'))!;
+      expect(speech).toBeDefined();
+      expect(translation).toBeDefined();
+      for (const field of sttFields) expect(speech).toContain(field);
+      for (const field of translationFields) expect(translation).toContain(field);
+      const label = consent.querySelector('label')!.textContent!.toLowerCase();
+      for (const field of acknowledgment) expect(label).toContain(field);
+      expect(consent.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked).toBe(false);
+    });
+  }
+
   it('sends the user to provider settings when a required profile kind is missing', async () => {
     const onopenproviders = vi.fn();
     await render({ settings: settingsApi([defaultProfiles[0]]), onopenproviders });
