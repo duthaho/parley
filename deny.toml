@@ -16,6 +16,18 @@ allow = [
 [licenses.private]
 ignore = true
 
+# DUTH-258: duthaho approved BSL-1.0 for the native clipboard plugin
+[[licenses.exceptions]]
+name = "clipboard-win"
+version = "=5.5.0"
+allow = ["BSL-1.0"]
+
+# DUTH-258: duthaho approved BSL-1.0 for the native clipboard plugin
+[[licenses.exceptions]]
+name = "error-code"
+version = "=3.4.0"
+allow = ["BSL-1.0"]
+
 # DUTH-288: duthaho approved the bundled SQLCipher license combination for
 # encrypted transcript storage. Scope blessing/WTFPL to sqlcipher-src only;
 # neither license is approved for other crates.
