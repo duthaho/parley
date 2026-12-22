@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-consent-ack"
+description = "Enables the consent_ack command without any pre-configured scope."
+commands.allow = ["consent_ack"]
+
+[[permission]]
+identifier = "deny-consent-ack"
+description = "Denies the consent_ack command without any pre-configured scope."
+commands.deny = ["consent_ack"]

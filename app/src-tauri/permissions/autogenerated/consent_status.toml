@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-consent-status"
+description = "Enables the consent_status command without any pre-configured scope."
+commands.allow = ["consent_status"]
+
+[[permission]]
+identifier = "deny-consent-status"
+description = "Denies the consent_status command without any pre-configured scope."
+commands.deny = ["consent_status"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-notes-regenerate"
+description = "Enables the notes_regenerate command without any pre-configured scope."
+commands.allow = ["notes_regenerate"]
+
+[[permission]]
+identifier = "deny-notes-regenerate"
+description = "Denies the notes_regenerate command without any pre-configured scope."
+commands.deny = ["notes_regenerate"]
