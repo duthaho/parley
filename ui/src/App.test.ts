@@ -17,7 +17,8 @@ vi.mock('./lib/overlay', () => ({
     onHidden: vi.fn(async () => () => undefined),
   },
 }));
-vi.mock('./lib/session', () => ({
+vi.mock('./lib/session', async (original) => ({
+  ...await original<typeof import('./lib/session')>(),
   tauriSessionApi: {
     start: vi.fn(), stop: vi.fn(), setOutputLang: vi.fn(), switchProvider: vi.fn(),
     consentStatus: vi.fn(), consentAck: vi.fn(),

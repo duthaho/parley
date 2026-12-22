@@ -202,7 +202,7 @@ describe('HistoryPanel', () => {
     const api = historyApi({ notes: vi.fn(async (): Promise<NotesView> => ({ status: 'failed', notes: null, error_code: 'LLM_OUTPUT_INVALID' })) });
     const consent = consentApi(false);
     await render({ api, consent, sessionId: 'a' });
-    expect(document.querySelector('.notes [role="alert"]')?.textContent).toContain('unexpected format');
+    expect(document.querySelector('.notes [role="alert"]')?.textContent).toContain('invalid response');
     await click('Write notes');
     expect(api.regenerate).not.toHaveBeenCalled();
     expect(text()).toContain('Writing notes sends the full transcript to Notes model — OpenAI-compatible (https://notes.example.com).');

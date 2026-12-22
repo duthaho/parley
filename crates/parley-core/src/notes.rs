@@ -2,8 +2,7 @@
 //! no tools, the transcript sits inside a delimiter it cannot close, and the
 //! reply is schema-checked and length-limited before anything is stored.
 use crate::session::SessionError;
-use futures_util::StreamExt;
-use parley_provider_api::{ChatChunk, ChatMessage, ChatModel, ChatRequest, ChatRole};
+use parley_provider_api::{ChatMessage, ChatModel, ChatRequest, ChatRole};
 use parley_store::history::{HistoryStore, SessionSummary, StoredNotes};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -217,7 +216,7 @@ pub fn request(langs: &[String], transcript: &str) -> ChatRequest {
             },
             ChatMessage {
                 role: ChatRole::User,
-                content: format!("<transcript>\n{transcript}</transcript>"),
+                content: crate::llm::untrusted_block("transcript", transcript),
             },
         ],
         max_tokens: MAX_TOKENS,
@@ -229,24 +228,9 @@ async fn complete(
     model: &dyn ChatModel,
     request: ChatRequest,
 ) -> Result<String, (&'static str, bool)> {
-    let mut stream = model
-        .complete(request)
+    crate::llm::complete_json(model, request, MAX_OUTPUT_BYTES)
         .await
-        .map_err(|e| (e.code(), e.retryable))?;
-    let mut size = 0;
-    while let Some(chunk) = stream.next().await {
-        match chunk.map_err(|e| (e.code(), e.retryable))? {
-            ChatChunk::Delta(delta) => {
-                size += delta.len();
-                if size > MAX_OUTPUT_BYTES {
-                    return Err(("LLM_OUTPUT_INVALID", true));
-                }
-            }
-            ChatChunk::Done { text } if text.len() <= MAX_OUTPUT_BYTES => return Ok(text),
-            ChatChunk::Done { .. } => return Err(("LLM_OUTPUT_INVALID", true)),
-        }
-    }
-    Err(("PROVIDER_ERROR", true))
+        .map(|value| value.to_string())
 }
 
 #[derive(Deserialize)]

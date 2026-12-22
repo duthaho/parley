@@ -68,6 +68,9 @@ function updateSegment(state: CaptionState, segmentId: string, update: (line: Ca
 
 export function applyEvent(state: CaptionState, event: SessionEvent): CaptionState {
   switch (event.type) {
+    case 'assist.done':
+    case 'assist.error':
+      return state;
     case 'caption.partial': {
       const index = state.lines.findIndex((l) => l.seq === null && l.tmpId === event.segment_tmp_id && l.source === event.source);
       if (index >= 0) {

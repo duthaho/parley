@@ -5,6 +5,7 @@ import { translator } from '../lib/i18n';
 import type { Locale, ProfileView, SettingsApi } from '../lib/ipc';
 import type { OverlayHost } from '../lib/overlay';
 import type { ConsentStatus, SessionApi, SessionEvent, Started, StartInput } from '../lib/session';
+import { tauriAssistApi } from '../lib/session';
 import SessionPanel from './SessionPanel.svelte';
 
 function profile(id: string, kind: 'stt' | 'translate' | 'llm', name: string, endpoint: string): ProfileView {
@@ -224,9 +225,9 @@ describe('SessionPanel', () => {
     const onopensession = vi.fn();
     await render({ session: api, onopensession });
     expect(document.body.textContent).toContain('You have confirmed these destinations.');
-    choose(byLabel('Notes model'), 'llm1');
+    choose(byLabel('Assistant and notes model'), 'llm1');
     await settle();
-    expect(document.querySelector('.consent')!.textContent).toContain('Notes — receives the full transcript after the meeting');
+    expect(document.querySelector('.consent')!.textContent).toContain('Assistant and notes — receives recent transcript and typed intent on request, and the full transcript after the meeting');
     expect(document.querySelector('.consent')!.textContent).toContain('https://notes.example.com/v1');
     await startSession();
     expect(api.start.mock.calls[0][0].llm_profile_id).toBe('llm1');
@@ -241,14 +242,14 @@ describe('SessionPanel', () => {
   it('reports a notes failure and points to History', async () => {
     const { api, emit } = sessionApi({}, new Set(['stt1', 'tr1', 'llm1']));
     await render({ session: api });
-    choose(byLabel('Notes model'), 'llm1');
+    choose(byLabel('Assistant and notes model'), 'llm1');
     await settle();
     button('Start captions').click();
     await settle();
     button('Stop').click();
     await settle();
     emit({ type: 'notes.error', session_id: 'sess', error_code: 'LLM_OUTPUT_INVALID' });
-    expect(document.querySelector('.notes-status [role="alert"]')?.textContent).toContain('The model returned notes in an unexpected format.');
+    expect(document.querySelector('.notes-status [role="alert"]')?.textContent).toContain('The assistant returned an invalid response. Try again.');
     expect(button('Open in History')).toBeTruthy();
   });
 
@@ -260,7 +261,7 @@ describe('SessionPanel', () => {
       return { session_id: `session-${callbacks.length}`, history: 'persistent', history_reason: null };
     });
     await render({ session: api });
-    choose(byLabel('Notes model'), 'llm1');
+    choose(byLabel('Assistant and notes model'), 'llm1');
     await settle();
 
     for (let i = 0; i < 2; i++) {
@@ -478,4 +479,51 @@ describe('SessionPanel', () => {
     hiddenFromOverlay();
     expect(button('Show caption window').getAttribute('aria-pressed')).toBe('false');
   });
+});
+
+it('shows only the matching catch-up event, preserves captions, and reports assistant errors', async () => {
+  const profiles=[...defaultProfiles, profile('assistant1','llm','Assistant','https://assistant.example/v1')];
+  const {api,emit}=sessionApi();
+  Object.assign(api,consentFor(profiles,new Set(['stt1','tr1'])));
+  const catchup = vi.spyOn(tauriAssistApi, 'catchup').mockResolvedValue({ request_id: 'request-1' });
+  await render({ session: api, settings: settingsApi(profiles) });
+  choose(byLabel('Assistant and notes model'),'assistant1');
+  await settle();
+  expect(button('I understand and agree')).toBeTruthy();
+  expect(document.body.textContent).toContain('https://assistant.example/v1');
+  await startSession();
+  expect(api.start.mock.calls[0][0].llm_profile_id).toBe('assistant1');
+  button('Catch me up').click(); await settle();
+  emit({ type:'assist.done',request_id:'stale',output:{summary:'Wrong request',points:['bad']} });
+  expect(document.body.textContent).not.toContain('Wrong request');
+  emit({ type:'assist.done',request_id:'request-1',output:{summary:'<script>plain text</script>',points:['Ship']} });
+  expect(document.body.textContent).toContain('<script>plain text</script>');
+  expect(document.querySelector('script')).toBeNull();
+  expect(button('Stop')).toBeTruthy();
+  catchup.mockResolvedValue({request_id:'request-2'});
+  button('Catch me up').click(); await settle();
+  emit({type:'assist.error',request_id:'request-2',error_code:'LLM_OUTPUT_INVALID'});
+  expect(document.body.textContent).toContain('invalid response');
+  expect(button('Catch me up').disabled).toBe(false);
+  catchup.mockRestore();
+});
+
+it('keeps captions running when the selected assistant cannot be prepared', async () => {
+  const {api}=sessionApi({assist_error:'PROVIDER_AUTH'});
+  await render({session:api});
+  choose(byLabel('Assistant and notes model'),'llm1'); await settle();
+  await startSession();
+  expect(button('Stop')).toBeTruthy();
+  expect(document.querySelector('.assist fieldset')?.hasAttribute('disabled')).toBe(true);
+  button('Stop').click(); await settle();
+  expect(api.stop).toHaveBeenCalledWith('sess');
+  expect(document.querySelector('.notes-status')?.textContent ?? '').not.toContain('Writing bilingual notes');
+});
+
+it('passes the primary meeting language to the live reply assistant', async () => {
+  const {api}=sessionApi(); await render({session:api});
+  choose(byLabel('Meeting language'),'vi');
+  choose(byLabel('Assistant and notes model'),'llm1'); await settle(); await startSession();
+  expect(api.start.mock.calls[0][0].meeting_langs[0]).toBe('vi');
+  expect(document.querySelector<HTMLInputElement>('#assist-lang')!.value).toBe('vi');
 });

@@ -5,6 +5,8 @@
   import { errorCode, type ProfileView, type SettingsApi } from '../lib/ipc';
   import type { OverlayHost } from '../lib/overlay';
   import type { AudioSource, CaptureInput, ConsentProvider, ConsentStatus, SessionApi, Started } from '../lib/session';
+  import AssistPanel from './AssistPanel.svelte';
+  import type { AssistEvent } from '../lib/session';
   import CaptionRow from './CaptionRow.svelte';
 
   interface Props {
@@ -33,6 +35,7 @@
   let loadStatus = $state<'loading' | 'ready' | 'error'>('loading');
   let loadError = $state('');
 
+  let assistEvent = $state<AssistEvent | null>(null);
   let sttId = $state('');
   let translateId = $state('');
   let llmId = $state('');
@@ -194,6 +197,7 @@
     phase = 'starting';
     captions = emptyCaptions();
     notesState = null;
+    assistEvent = null;
     const meetingLangs = lang2 && lang2 !== lang1 ? [lang1, lang2] : [lang1];
     const run = ++sessionRun;
     try {
@@ -209,6 +213,7 @@
         (sessionEvent) => {
           // An earlier session's channel stays open for its notes; its events must not touch this one.
           if (run !== sessionRun) return;
+          if (sessionEvent.type === 'assist.done' || sessionEvent.type === 'assist.error') assistEvent = sessionEvent;
           captions = applyEvent(captions, sessionEvent);
           if (sessionEvent.type === 'session.ended') phase = 'idle';
           const own = sessionEvent.type.startsWith('notes.') && 'session_id' in sessionEvent && sessionEvent.session_id === session?.session_id;
@@ -228,7 +233,7 @@
     if (!session) return;
     actionError = '';
     phase = 'stopping';
-    const withNotes = llmId !== '';
+    const withNotes = llmId !== '' && !session.assist_error;
     try {
       await sessionApi.stop(session.session_id);
     } catch (error) {
@@ -445,7 +450,7 @@
         <div class="row2">
           <div class="field">
             <label for="lang1">{t('meetingLang1')}</label>
-            <select id="lang1" bind:value={lang1} disabled={phase !== 'idle'}>
+            <select id="lang1" value={lang1} disabled={phase !== 'idle'} onchange={(e) => (lang1 = e.currentTarget.value)}>
               {#each LANGS as tag (tag)}<option value={tag}>{langName(tag)}</option>{/each}
             </select>
           </div>
@@ -610,6 +615,12 @@
           </section>
         {/if}
 
+        {#if session}
+          {#if session.assist_error}<p role="alert">{t.error(session.assist_error)}</p>{/if}
+          {#key session.session_id}
+            <AssistPanel meetingLang={lang1} sessionId={session.session_id} active={phase === 'running'} enabled={!!llmId && !session.assist_error} provider={String(profileById.get(llmId)?.config.endpoint ?? profileById.get(llmId)?.name ?? llmId)} event={assistEvent} {t} {isLinux} />
+          {/key}
+        {/if}
         <h2>{t('transcript')}</h2>
         <div class="panel transcript" role="log" aria-label={t('transcript')} bind:this={transcriptEl}>
           {#if captions.lines.length === 0}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-assist-catchup"
+description = "Enables the assist_catchup command without any pre-configured scope."
+commands.allow = ["assist_catchup"]
+
+[[permission]]
+identifier = "deny-assist-catchup"
+description = "Denies the assist_catchup command without any pre-configured scope."
+commands.deny = ["assist_catchup"]

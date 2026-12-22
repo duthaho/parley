@@ -9,6 +9,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
+tauri-plugin-clipboard-manager = "2"
 parley-core.workspace = true
 parley-providers.workspace = true
 parley-secrets = { path = "../../crates/parley-secrets" }

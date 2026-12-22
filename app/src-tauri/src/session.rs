@@ -9,6 +9,8 @@ use parley_provider_api::{AudioSource, LanguageTag, ProviderKind};
 use parley_store::history::HistoryStore;
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::Arc};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use tauri::Manager;
 use tauri::{State, ipc::Channel};
 
 pub struct Active {
@@ -48,6 +50,7 @@ pub struct StartInput {
     output_lang: LanguageTag,
     stt_profile_id: String,
     translate_profile_id: String,
+    #[serde(default)]
     llm_profile_id: Option<String>,
     capture: Vec<CaptureInput>,
 }
@@ -56,9 +59,19 @@ pub struct Started {
     session_id: String,
     history: &'static str,
     history_reason: Option<&'static str>,
+    assist_error: Option<&'static str>,
 }
 fn error(code: &'static str) -> SessionError {
     SessionError { code }
+}
+/// Enable before the first LLM session exposes the assist UI. Keep it enabled
+/// for the rest of this window's lifetime, including ended-session results.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn protect_assist_window(app: &tauri::AppHandle) -> Result<(), SessionError> {
+    app.get_webview_window("main")
+        .ok_or(error("ASSIST_WINDOW_PROTECTION_FAILED"))?
+        .set_content_protected(true)
+        .map_err(|_| error("ASSIST_WINDOW_PROTECTION_FAILED"))
 }
 async fn prepare(
     settings: &State<'_, SettingsState>,
@@ -106,11 +119,18 @@ pub async fn session_start(
     if !consent_acked {
         return Err(error("CONSENT_REQUIRED"));
     }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    if input.llm_profile_id.is_some() {
+        protect_assist_window(&app)?;
+    }
     let stt = prepare(&settings, input.stt_profile_id).await?;
     let translate = prepare(&settings, input.translate_profile_id).await?;
-    let llm = match input.llm_profile_id.clone() {
-        Some(id) => Some(prepare_llm(&settings, id).await?),
-        None => None,
+    let (llm, assist_error) = match input.llm_profile_id.clone() {
+        Some(id) => match prepare_llm(&settings, id).await {
+            Ok(model) => (Some(model), None),
+            Err(e) => (None, Some(e.code)),
+        },
+        None => (None, None),
     };
     let store = history.lock().await.open(&app).await?;
     let mut sources = Vec::new();
@@ -151,12 +171,14 @@ pub async fn session_start(
     .await?;
     if let (Some(llm), Some(profile)) = (&llm, &input.llm_profile_id) {
         store.provider(&handle.id, "llm", &llm.adapter_id, profile, 0)?;
+        handle.configure_llm(llm.model.clone()).await?;
     }
     history.lock().await.keep_ephemeral(&handle.id, &store);
     let response = Started {
         session_id: handle.id.clone(),
         history: handle.history.mode,
         history_reason: handle.history.reason,
+        assist_error,
     };
     *active = Some(Active {
         handle,
@@ -237,4 +259,40 @@ pub async fn session_switch_provider(
         return Err(error("PROVIDER_CONFIG_INVALID"));
     }
     handle.switch_provider(selection).await
+}
+
+#[tauri::command]
+pub async fn assist_catchup(
+    state: State<'_, SessionState>,
+    session_id: String,
+    minutes: Option<u32>,
+    lang: LanguageTag,
+) -> Result<serde_json::Value, SessionError> {
+    let handle = state
+        .0
+        .lock()
+        .await
+        .as_ref()
+        .filter(|a| a.handle.id == session_id)
+        .map(|a| a.handle.clone())
+        .ok_or(error("SESSION_NOT_FOUND"))?;
+    Ok(serde_json::json!({"request_id":handle.catchup(minutes.unwrap_or(3),lang).await?}))
+}
+#[tauri::command]
+pub async fn assist_reply(
+    state: State<'_, SessionState>,
+    session_id: String,
+    intent: String,
+    intent_lang: Option<LanguageTag>,
+    target_lang: Option<LanguageTag>,
+) -> Result<serde_json::Value, SessionError> {
+    let handle = state
+        .0
+        .lock()
+        .await
+        .as_ref()
+        .filter(|a| a.handle.id == session_id)
+        .map(|a| a.handle.clone())
+        .ok_or(error("SESSION_NOT_FOUND"))?;
+    handle.reply(intent, intent_lang, target_lang).await
 }

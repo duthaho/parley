@@ -1,6 +1,6 @@
 use aes::cipher::{BlockDecryptMut, KeyIvInit, block_padding::NoPadding};
 use parley_secrets::{CredentialBackend, SecretError};
-use parley_store::history::{HistoryStore, Segment, StoredNotes};
+use parley_store::history::{Assist, HistoryStore, Segment, SessionStore, StoredNotes};
 use std::{collections::BTreeMap, path::Path, sync::Mutex};
 use zeroize::Zeroizing;
 
@@ -114,6 +114,16 @@ fn seed(store: &HistoryStore, id: &str, marker: &str) {
             },
         )
         .unwrap();
+    store
+        .record_assist(&Assist {
+            id: format!("{id}-assist"),
+            session_id: id.into(),
+            kind: "reply".into(),
+            input: Some(format!("{marker}-intent")),
+            output: format!("{{\"suggestions\":[\"{marker}-assist\",\"yes\"]}}"),
+            created_at: 2,
+        })
+        .unwrap();
     store.end(id, 3).unwrap();
 }
 
@@ -133,6 +143,7 @@ fn deleting_a_session_leaves_no_marker_in_decrypted_pages_or_raw_files() {
         "control: marker is in the decrypted file before delete"
     );
     assert!(contains(&before, "MARKER-T33-GONE-notes"));
+    assert!(contains(&before, "MARKER-T33-GONE-assist"));
 
     store.delete_session("gone").unwrap();
     assert_eq!(
@@ -148,6 +159,7 @@ fn deleting_a_session_leaves_no_marker_in_decrypted_pages_or_raw_files() {
         "freed pages still hold the deleted session"
     );
     assert!(contains(&after, "MARKER-T33-KEPT-original-7"));
+    assert!(contains(&after, "MARKER-T33-KEPT-assist"));
     for raw in [&db, &wal] {
         let bytes = std::fs::read(raw).unwrap_or_default();
         assert!(!contains(&bytes, "MARKER-T33"));
