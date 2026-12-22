@@ -114,6 +114,8 @@ pub struct ProviderSelection {
     pub prepared: PreparedProvider,
     pub adapter_id: String,
     pub profile_id: String,
+    /// AC15: set from the stored ack for this destination; a switch never reaches an unconfirmed one.
+    pub consent_acked: bool,
 }
 #[derive(Clone)]
 pub struct SessionHandle {
@@ -598,6 +600,9 @@ impl Actor {
         }
     }
     async fn switch(&mut self, s: ProviderSelection) -> Result<(), SessionError> {
+        if !s.consent_acked {
+            return Err(err("CONSENT_REQUIRED"));
+        }
         let test = s.prepared.test().await;
         if !test.ok {
             return Err(err(test.error_code.unwrap_or("PROVIDER_ERROR")));

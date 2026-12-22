@@ -49,6 +49,7 @@
     | { status: 'ready'; value: ConsentStatus };
   let consent = $state<ConsentState>({ status: 'loading' });
   let acking = $state(false);
+  let switchConsent = $state<{ kind: ProviderKindLive; id: string; value: ConsentStatus } | null>(null);
   let consentRequest = 0;
   let notesState = $state<{ status: 'generating' | 'ready' | 'failed' | 'none'; errorCode: string | null } | null>(null);
   let formErrors = $state<string[]>([]);
@@ -242,9 +243,35 @@
       else translateId = id;
       captions = addLog(captions, { type: 'provider', kind, name: profileById.get(id)?.name ?? id });
     } catch (error) {
-      actionError = t.error(errorCode(error));
+      if (errorCode(error) === 'CONSENT_REQUIRED') await askSwitchConsent(kind, id);
+      else actionError = t.error(errorCode(error));
     }
     switching = null;
+  }
+
+  // A live switch to a destination not yet confirmed is refused by core; confirm it here, then retry.
+  async function askSwitchConsent(kind: ProviderKindLive, id: string) {
+    try {
+      switchConsent = { kind, id, value: await sessionApi.consentStatus([id]) };
+    } catch (error) {
+      actionError = t.error(errorCode(error));
+    }
+  }
+
+  async function ackSwitch() {
+    if (!switchConsent) return;
+    const { kind, id, value } = switchConsent;
+    acking = true;
+    try {
+      await sessionApi.consentAck(value.version, [id]);
+      switchConsent = null;
+    } catch (error) {
+      actionError = t.error(errorCode(error));
+      acking = false;
+      return;
+    }
+    acking = false;
+    await switchProvider(kind, id);
   }
 
   async function changeOutputLang(select: HTMLSelectElement) {
@@ -384,6 +411,22 @@
           </select>
         </div>
         {#if live}<p class="hint">{switching === 'stt' || switching === 'translate' ? t('switching') : t('switchHint')}</p>{/if}
+        {#if live && switchConsent}
+          <section class="panel nested consent" aria-labelledby="switch-consent-title">
+            <h3 id="switch-consent-title">{t('consentTitle')}</h3>
+            <p>{t('consentSwitch')}</p>
+            <ul class="destinations">
+              {#each switchConsent.value.providers as p (p.profile_id)}
+                <li><strong>{t(`consentRole_${p.kind}`)}</strong><span class="dest">{describe(p)}</span></li>
+              {/each}
+            </ul>
+            <p>{t('consentResponsibility')}</p>
+            <div class="actions">
+              <button type="button" onclick={() => (switchConsent = null)} disabled={acking}>{t('cancel')}</button>
+              <button type="button" class="primary" onclick={ackSwitch} disabled={acking}>{acking ? t('saving') : t('consentAck')}</button>
+            </div>
+          </section>
+        {/if}
         <div class="field">
           <label for="llm-profile">{t('llmProfile')}</label>
           <select id="llm-profile" value={llmId} disabled={phase !== 'idle'} aria-describedby="llm-profile-hint"

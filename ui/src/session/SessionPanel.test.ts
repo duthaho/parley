@@ -332,6 +332,40 @@ describe('SessionPanel', () => {
     expect(document.body.textContent).toContain('Keep me');
   });
 
+  it('asks consent for an unconfirmed destination during a live switch, then switches', async () => {
+    const { api } = sessionApi();
+    api.switchProvider.mockRejectedValueOnce({ code: 'CONSENT_REQUIRED' });
+    await render({ session: api });
+    await startSession();
+    choose(byLabel('Speech-to-text profile'), 'stt2');
+    await settle();
+    expect(byLabel<HTMLSelectElement>('Speech-to-text profile').value).toBe('stt1');
+    const consent = document.querySelector('[aria-labelledby="switch-consent-title"]')!;
+    expect(consent.textContent).toContain('a destination you have not confirmed yet');
+    expect(consent.textContent).toContain('wss://backup.example.com');
+    expect(api.consentStatus).toHaveBeenLastCalledWith(['stt2']);
+    button('I understand and agree').click();
+    await settle();
+    expect(api.consentAck).toHaveBeenLastCalledWith(1, ['stt2']);
+    expect(api.switchProvider).toHaveBeenCalledTimes(2);
+    expect(byLabel<HTMLSelectElement>('Speech-to-text profile').value).toBe('stt2');
+    expect(document.querySelector('[aria-labelledby="switch-consent-title"]')).toBeNull();
+  });
+
+  it('cancelling the switch consent keeps the current provider', async () => {
+    const { api } = sessionApi();
+    api.switchProvider.mockRejectedValueOnce({ code: 'CONSENT_REQUIRED' });
+    await render({ session: api });
+    await startSession();
+    choose(byLabel('Speech-to-text profile'), 'stt2');
+    await settle();
+    button('Cancel').click();
+    await settle();
+    expect(api.switchProvider).toHaveBeenCalledTimes(1);
+    expect(byLabel<HTMLSelectElement>('Speech-to-text profile').value).toBe('stt1');
+    expect(document.querySelector('[aria-labelledby="switch-consent-title"]')).toBeNull();
+  });
+
   it('restores the previous provider when a switch fails', async () => {
     const { api } = sessionApi();
     api.switchProvider.mockRejectedValueOnce({ code: 'PROVIDER_AUTH' });

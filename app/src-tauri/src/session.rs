@@ -66,10 +66,12 @@ async fn prepare(
 ) -> Result<ProviderSelection, SessionError> {
     run(settings, move |s| {
         let profile = s.get(&id)?;
+        let consent_acked = s.consent_status(std::slice::from_ref(&id))?.acked;
         Ok(ProviderSelection {
             prepared: s.prepare(&id)?,
             adapter_id: profile.adapter_id,
             profile_id: id,
+            consent_acked,
         })
     })
     .await
