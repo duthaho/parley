@@ -3136,11 +3136,15 @@ dependencies = [
 name = "parley-providers"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "futures-util",
  "parley-provider-api",
  "serde",
  "serde_json",
+ "sha1",
+ "time",
  "tokio",
+ "uuid",
  "zeroize",
 ]
 
