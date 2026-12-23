@@ -42,7 +42,15 @@ package identity/version against the lockfiles, as well as requiring both ecosys
 
 All Actions use full commit SHAs; Rust/Node/Python versions match CI. OS images
 and apt packages receive runner updates, so builds are repeatable from lockfiles
-but not byte-for-byte reproducible. Release jobs do not write shared caches.
+but not byte-for-byte reproducible. Release jobs neither restore nor save Actions
+npm/Cargo caches, including the supply-chain job; CI caches cannot supply release
+build objects. Release uses SHA-pinned setup-node v6 with
+`package-manager-cache: false` to explicitly disable automatic caching (the
+previous v4 pin did not support that input). Both npm installs use
+`npm ci --ignore-scripts` to disable dependency
+lifecycle scripts. Tauri's CLI binary comes from its locked optional dependency;
+no install-script exception is required. The explicit repository frontend build
+still runs through Tauri's `beforeBuildCommand`.
 Checkout never persists credentials. All build, scan and assembly jobs have
 `contents: read`; only the tag-only draft job has `contents: write`, downloads
 the assembled artifact from this same run and never checks out or executes app
@@ -70,3 +78,7 @@ overwrite published assets. To roll back application behavior, rebuild prior
 code with a higher version while retaining every shipped storage migration.
 Signing, notarization, update hosting, signed feeds and downgrade controls await
 D2/D3 and are outside this issue.
+Build provenance attestations are deferred to that same release-signing work.
+Before the first real `v*` tag, the repository owner should restrict tag creation
+and deletion with an admin-only bypass ruleset; this workflow does not change
+repository administration settings.
