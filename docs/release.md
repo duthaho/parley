@@ -50,6 +50,9 @@ code. No new secrets are required: only the built-in `GITHUB_TOKEN`, passed as
 `GH_TOKEN` to the draft step. `RELEASE_TAG`, `IS_TAG`, `BUNDLES`, and
 `APPIMAGE_EXTRACT_AND_RUN` and `SYFT_JAVASCRIPT_INCLUDE_DEV_DEPENDENCIES` are
 workflow-local nonsecret inputs.
+The build step also sets `OPENSSL_SRC_PERL`: Windows uses
+`C:\Strawberry\perl\bin\perl.exe` explicitly so Git Bash's incomplete Perl
+installation cannot break vendored OpenSSL; other runners use `perl` from PATH.
 
 ## Verification and rollback
 

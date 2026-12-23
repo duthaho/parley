@@ -25,8 +25,9 @@ The checksum detects corrupted downloads; it is not a publisher signature.
   and compare `Hash` (case does not matter). Open the `.msi`; if SmartScreen
   appears, choose **More info → Run anyway**. An administrator policy may block
   unsigned installers; ask your administrator rather than changing that policy.
-- **Ubuntu 24.04 x86_64:** put all five assets next to `SHA256SUMS` and run
-  `sha256sum --check SHA256SUMS` (all must say `OK`). Install with
+- **Ubuntu 24.04 x86_64:** put the Linux installer(s) you downloaded next to
+  `SHA256SUMS` and run `sha256sum --check --ignore-missing SHA256SUMS`.
+  Each downloaded installer must say `OK`; files you did not download are skipped. Install with
   `sudo apt install ./Parley_*.deb`, or run `chmod +x Parley_*.AppImage` followed by
   `./Parley_*.AppImage`. AppImage may need `sudo apt install libfuse2t64`;
   `./Parley_*.AppImage --appimage-extract-and-run` is an alternative without FUSE.

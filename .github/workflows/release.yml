@@ -114,6 +114,8 @@ jobs:
         env:
           BUNDLES: ${{ matrix.bundles }}
           APPIMAGE_EXTRACT_AND_RUN: '1'
+          # Git Bash's perl lacks modules required by vendored OpenSSL.
+          OPENSSL_SRC_PERL: ${{ runner.os == 'Windows' && 'C:\Strawberry\perl\bin\perl.exe' || 'perl' }}
         shell: bash
         working-directory: app
         run: npx --no-install tauri build --ci --no-sign --bundles "$BUNDLES" --config '{"bundle":{"active":true,"createUpdaterArtifacts":false}}' -- --locked
