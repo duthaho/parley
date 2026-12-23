@@ -13,6 +13,7 @@ struct Speech {
     opened: Opened,
     frames: Arc<AtomicUsize>,
     fail_health: bool,
+    downloading: bool,
 }
 struct Stream {
     events: mpsc::Receiver<Result<SttEvent, ProviderError>>,
@@ -43,6 +44,13 @@ impl SttProvider for Speech {
         }
     }
     async fn open_stream(&self, _: SttStreamOptions) -> Result<Box<dyn SttStream>, ProviderError> {
+        if self.downloading {
+            return Err(ProviderError::new(
+                ProviderErrorKind::ModelNotReady,
+                true,
+                "Model download in progress",
+            ));
+        }
         let (tx, events) = mpsc::channel(16);
         self.opened.lock().unwrap().push(tx);
         Ok(Box::new(Stream {
@@ -122,6 +130,7 @@ fn speech(opened: Opened, frames: Arc<AtomicUsize>, fail_health: bool) -> Provid
         opened,
         frames,
         fail_health,
+        downloading: false,
     })))
 }
 fn translation(delay_ms: u64, fail: bool) -> ProviderSelection {
@@ -579,6 +588,7 @@ async fn wav_pipeline_glossary_both_directions_fallback_and_same_language_skip()
                 opened: opened.clone(),
                 frames: Arc::new(AtomicUsize::new(0)),
                 fail_health: false,
+                downloading: false,
             },
             vocabulary: vocabulary.clone(),
         }))),
@@ -865,5 +875,38 @@ async fn assist_is_bounded_and_captions_continue_while_llm_waits() {
             .iter()
             .any(|e| matches!(e,Event::AssistDone {request_id,..} if request_id==&abandoned))
     );
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn model_downloading_returns_promptly_with_stable_code() {
+    let file = fixture();
+    let provider = select(ProviderInstance::Stt(Box::new(Speech {
+        opened: Opened::default(),
+        frames: Arc::new(AtomicUsize::new(0)),
+        fail_health: false,
+        downloading: true,
+    })));
+    let started = std::time::Instant::now();
+    let error = tokio::time::timeout(
+        std::time::Duration::from_secs(14),
+        start(
+            config(),
+            vec![Source {
+                source: AudioSource::Remote,
+                capture: Capture::wav(&file).unwrap(),
+            }],
+            provider,
+            translation(0, false),
+            HistoryStore::ephemeral("KEYCHAIN_UNAVAILABLE").unwrap(),
+            Arc::new(|_| true),
+        ),
+    )
+    .await
+    .unwrap()
+    .err()
+    .unwrap();
+    assert_eq!(error.code, "PROVIDER_MODEL_DOWNLOADING");
+    assert!(started.elapsed() < std::time::Duration::from_secs(15));
     std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }

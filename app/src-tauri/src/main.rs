@@ -63,7 +63,17 @@ fn main() -> std::process::ExitCode {
             log_metadata(MetadataEvent::MainWindowReady);
             Ok(())
         })
-        .run(tauri::generate_context!());
+        .build(tauri::generate_context!())
+        .map(|app| {
+            app.run(|handle, event| {
+                if matches!(event, tauri::RunEvent::Exit)
+                    && let Some(models) = handle.try_state::<parley_provider_api::ModelStore>()
+                    && tauri::async_runtime::block_on(models.cancel_all()).is_err()
+                {
+                    log_metadata(MetadataEvent::AppRuntimeFailed);
+                }
+            })
+        });
     if result.is_err() {
         log_metadata(MetadataEvent::AppRuntimeFailed);
         return std::process::ExitCode::FAILURE;

@@ -8,6 +8,7 @@ fn adapter(endpoint: String) -> Box<dyn SttProvider> {
         .find(|d| d.id == "azure-speech")
         .unwrap();
     let ProviderInstance::Stt(adapter) = (descriptor.factory)(ProviderInit {
+            models: parley_provider_api::ModelStore::new(std::env::current_dir().unwrap().join("output").join(format!("models-{}", uuid::Uuid::new_v4()))).unwrap().for_adapter("test").unwrap(),
         config: json!({"endpoint":endpoint,"language":"vi-VN"}),
         http: fixture::http(),
         secrets: SecretMap::default(),

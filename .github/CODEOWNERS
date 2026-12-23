@@ -1,0 +1,4 @@
+# Policy changes require repository-owner review. Enable required code-owner reviews.
+/crates/parley-provider-api/src/models.rs @duthaho
+/crates/parley-provider-api/src/models/ @duthaho
+/.github/CODEOWNERS @duthaho

@@ -37,6 +37,7 @@ fn adapter(endpoint: String, backend: &str, auth: bool) -> Box<dyn SttProvider> 
         .find(|d| d.id == "whisper-http")
         .unwrap();
     let ProviderInstance::Stt(adapter) = (descriptor.factory)(ProviderInit {
+            models: parley_provider_api::ModelStore::new(std::env::current_dir().unwrap().join("output").join(format!("models-{}", uuid::Uuid::new_v4()))).unwrap().for_adapter("test").unwrap(),
         config: json!({"endpoint":endpoint,"backend":backend,"model":"small","use_api_key":auth}),
         http: fixture::http(),
         secrets: SecretMap::default(),

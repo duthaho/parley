@@ -1,4 +1,4 @@
-use crate::{ProviderError, ProviderHttp, SecretMap};
+use crate::{ModelStore, ProviderError, ProviderHttp, SecretMap};
 use async_trait::async_trait;
 use futures_util::stream::BoxStream;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -40,6 +40,7 @@ pub struct ProviderInit {
     pub config: serde_json::Value,
     pub secrets: SecretMap,
     pub http: ProviderHttp,
+    pub models: ModelStore,
 }
 pub enum ProviderInstance {
     Stt(Box<dyn SttProvider>),

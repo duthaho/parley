@@ -96,6 +96,7 @@ fn service() -> Settings {
     Settings::new(
         ProfileStore::from_connection(Connection::open_in_memory().unwrap()).unwrap(),
         Box::new(Fake::default()),
+        model_store(),
     )
 }
 #[test]
@@ -175,6 +176,7 @@ fn unavailable_keychain_keeps_config_but_requires_explicit_ram_opt_in() {
     let mut settings = Settings::new(
         ProfileStore::from_connection(Connection::open_in_memory().unwrap()).unwrap(),
         Box::new(Unavailable),
+        model_store(),
     );
     let saved = settings.save(input("ok")).unwrap();
     assert_eq!(saved.secret_error, Some("KEYCHAIN_UNAVAILABLE"));
@@ -593,4 +595,104 @@ fn config_v3_upgrade_keeps_profiles_and_requires_new_glossary_consent() {
     assert!(settings.consent_ack(CONSENT_VERSION, &ids).unwrap().acked);
     drop(settings);
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+fn model_store() -> ModelStore {
+    ModelStore::new(
+        std::env::current_dir()
+            .unwrap()
+            .join("output")
+            .join(uuid::Uuid::new_v4().to_string()),
+    )
+    .unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn first_model_open_tightens_existing_model_namespace() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::current_dir()
+        .unwrap()
+        .join("output")
+        .join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(&root).unwrap();
+    let mut settings = Settings::open(&root.join("config.db"), Box::new(Fake::default())).unwrap();
+    let namespace = root.join("models/settings-test");
+    std::fs::create_dir_all(&namespace).unwrap();
+    std::fs::set_permissions(&namespace, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let id = settings.save(input("ok")).unwrap().id;
+    settings.prepare(&id).unwrap();
+    assert_eq!(
+        std::fs::metadata(&namespace).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    static SPEC: ModelSpec = ModelSpec {
+        id: "tiny",
+        size: 4,
+        sha256: [0; 32],
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/0123456789abcdef0123456789abcdef01234567/tiny.bin",
+    };
+    let models = settings.models().for_adapter("settings-test").unwrap();
+    assert_eq!(models.state(&SPEC), ModelState::Absent);
+    assert_eq!(
+        models.open(&SPEC).await.err().unwrap().code(),
+        "PROVIDER_CONFIG_INVALID"
+    );
+    assert_eq!(
+        std::fs::metadata(&namespace).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    drop(settings);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn cloud_prepare_survives_model_directory_security_failure() {
+    let root = std::env::current_dir()
+        .unwrap()
+        .join("output")
+        .join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(&root).unwrap();
+    // Deterministically prevent directory/ACL initialization on every OS,
+    // including privileged runners. This must not affect a cloud profile.
+    std::fs::write(root.join("models"), b"unavailable-model-directory").unwrap();
+    let mut settings = Settings::open(&root.join("config.db"), Box::new(Fake::default())).unwrap();
+    let id = settings.save(input("ok")).unwrap().id;
+    assert!(settings.prepare(&id).unwrap().test().await.ok);
+    static SPEC: ModelSpec = ModelSpec {
+        id: "tiny",
+        size: 4,
+        sha256: [0; 32],
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/0123456789abcdef0123456789abcdef01234567/tiny.bin",
+    };
+    let local = settings.models().for_adapter("whisper-local").unwrap();
+    assert_eq!(
+        local.open(&SPEC).await.err().unwrap().code(),
+        "PROVIDER_ERROR"
+    );
+    assert!(matches!(
+        local.ensure(&SPEC).unwrap(),
+        ModelState::Downloading { .. }
+    ));
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while matches!(local.state(&SPEC), ModelState::Downloading { .. }) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        local.state(&SPEC),
+        ModelState::Failed {
+            code: "PROVIDER_ERROR"
+        }
+    );
+    assert!(settings.prepare(&id).unwrap().test().await.ok);
+    settings.models().cancel_all().await.unwrap();
+    assert_eq!(
+        std::fs::read(root.join("models")).unwrap(),
+        b"unavailable-model-directory"
+    );
+    drop(settings);
+    std::fs::remove_dir_all(root).unwrap();
 }
