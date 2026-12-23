@@ -102,8 +102,9 @@ uses only the built-in `GITHUB_TOKEN` with `contents: read`. It uses
 `pull_request` (never `pull_request_target`), does not reference repository or
 environment secrets, disables checkout credential persistence, and writes
 caches only on trusted pushes to `main`. Fork PRs run on hosted ephemeral
-runners and receive no signing/provider credentials. Release signing remains
-DUTH-261. `BASE_SHA` and `HEAD_SHA` are transient policy-step inputs from the
+runners and receive no signing/provider credentials. DUTH-261 adds the separate
+[unsigned release workflow](release.md); release signing awaits D2/D3.
+`BASE_SHA` and `HEAD_SHA` are transient policy-step inputs from the
 GitHub event, not secrets.
 
 After deployment, a repository administrator can require Provider boundaries,
