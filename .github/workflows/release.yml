@@ -1,0 +1,177 @@
+name: Unsigned release
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - 'tools/release/**'
+      - 'app/src-tauri/tauri.conf.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: unsigned-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  supply-chain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12.8'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: '1.99.1'
+      - run: python -m unittest discover -s tools/release -p 'test_*.py' -v
+      - name: Require the tag to match all application versions
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          IS_TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+        run: python tools/release/assets.py version
+      - run: cargo install cargo-deny --version 0.22.3 --locked
+      - run: cargo install cargo-audit --version 0.23.0 --locked
+      - run: cargo deny --locked check advisories licenses bans sources
+      - run: cargo audit
+      - run: npm ci --ignore-scripts
+      - run: npm audit --audit-level=high
+      - name: Stage lockfiles for an inventory of Rust and npm dependencies
+        run: |
+          mkdir -p output/sbom-input output/release
+          cp Cargo.lock package-lock.json output/sbom-input/
+      - uses: anchore/sbom-action@fbfd9c6c189226748411491745178e0c2017392d # v0.20.10
+        env:
+          SYFT_JAVASCRIPT_INCLUDE_DEV_DEPENDENCIES: 'true'
+        with:
+          syft-version: v1.58.0
+          path: output/sbom-input
+          format: cyclonedx-json
+          output-file: output/release/parley.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+          dependency-snapshot: false
+      - run: python tools/release/assets.py sbom output/release/parley.cdx.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-sbom
+          path: output/release/parley.cdx.json
+          if-no-files-found: error
+          retention-days: 14
+
+  installers:
+    needs: supply-chain
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            bundles: appimage,deb
+          - os: macos-15
+            bundles: dmg
+          - os: windows-2022
+            bundles: msi
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12.8'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: '1.99.1'
+      - name: Ubuntu bundling prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libfuse2t64 file squashfs-tools desktop-file-utils
+      - run: npm ci --ignore-scripts
+      - name: Build unsigned installers with the locked dependency graph
+        env:
+          BUNDLES: ${{ matrix.bundles }}
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          # Git Bash's perl lacks modules required by vendored OpenSSL.
+          OPENSSL_SRC_PERL: ${{ runner.os == 'Windows' && 'C:\Strawberry\perl\bin\perl.exe' || 'perl' }}
+        shell: bash
+        working-directory: app
+        run: npx --no-install tauri build --ci --no-sign --bundles "$BUNDLES" --config '{"bundle":{"active":true,"createUpdaterArtifacts":false}}' -- --locked
+      - name: Collect only the requested installers
+        env:
+          BUNDLES: ${{ matrix.bundles }}
+        shell: bash
+        run: python tools/release/assets.py collect target/release/bundle output/installers "$BUNDLES"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-installers-${{ matrix.os }}
+          path: output/installers/*
+          if-no-files-found: error
+          retention-days: 14
+
+  assemble:
+    needs: [supply-chain, installers]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12.8'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: release-*
+          path: output/release-input
+      - name: Require all four installers and SBOM before checksumming
+        run: python tools/release/assets.py assemble output/release-input output/release
+      - run: cd output/release && sha256sum --check SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unsigned-release-${{ github.sha }}
+          path: output/release/*
+          if-no-files-found: error
+          retention-days: 14
+
+  draft-release:
+    # PR and manual runs stop at artifacts, even when dispatching on a tag.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: assemble
+    permissions:
+      # Create the draft release and attach this run's validated assets.
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # No checkout or application build with the write-scoped token.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: unsigned-release-${{ github.sha }}
+          path: release-assets
+      - name: Create a new draft; never overwrite an existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          cd release-assets
+          sha256sum --check SHA256SUMS
+          gh release create "$RELEASE_TAG" ./* --verify-tag --draft \
+            --title "Parley $RELEASE_TAG (unsigned)" \
+            --notes 'Unsigned test installers. Verify SHA256SUMS before installing. See README for Gatekeeper, SmartScreen and Linux instructions. Signing, notarization and automatic updates are not configured.'
