@@ -94,9 +94,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         check_sbom(path, self.root)
 
     def test_empty_installer_fails(self):
-        self.write("Parley.msi", "")
+        self.write("msi/Parley.msi", "")
         with self.assertRaises(ValueError):
             collect(self.source, self.output, "msi")
+
+    def test_collect_ignores_cached_appimage_build_tools(self):
+        self.write("appimage/Parley.AppImage")
+        self.write("appimage/tools/linuxdeploy.AppImage")
+        self.write("appimage/tools/linuxdeploy-plugin.AppImage")
+        collect(self.source, self.output, "appimage")
+        self.assertEqual([path.name for path in self.output.iterdir()], ["Parley.AppImage"])
 
     def test_tag_and_workspace_versions_must_match(self):
         (self.root / "app/src-tauri").mkdir(parents=True)

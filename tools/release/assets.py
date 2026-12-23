@@ -66,7 +66,9 @@ def copy_unique(paths, destination):
 def collect(source, destination, bundles):
     paths = []
     for bundle in bundles.split(","):
-        matches = list(source.rglob(f"*{EXTENSIONS[bundle]}"))
+        # Tauri caches linuxdeploy/plugin AppImages below appimage/tools.
+        # Only the bundle directory's direct children are installers.
+        matches = list((source / bundle).glob(f"*{EXTENSIONS[bundle]}"))
         if len(matches) != 1:
             raise ValueError(f"Expected exactly one {bundle} installer, found {len(matches)}")
         paths.extend(matches)
