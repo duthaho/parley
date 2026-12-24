@@ -1,0 +1,27 @@
+{
+  "devicePixelRatio": 1,
+  "durationMs": 60001,
+  "eventToFrameMs": {
+    "max": 17.9,
+    "n": 60,
+    "p50": 8.9,
+    "p95": 16.9,
+    "p99": 17.9
+  },
+  "frameIntervalMs": {
+    "max": 35,
+    "n": 3620,
+    "p50": 16,
+    "p95": 19,
+    "p99": 22
+  },
+  "longFrameThresholdMs": 50,
+  "longFrames": 0,
+  "missingUpdates": 0,
+  "mode": "x11-above",
+  "os": "linux",
+  "sinceStartMs": 62054,
+  "targetHz": 1,
+  "updatesPerSec": 1,
+  "userAgent": "Mozilla/5.0 (X11; Ubuntu; Linux aarch64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15"
+}

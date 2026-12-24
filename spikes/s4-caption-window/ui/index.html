@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Parley captions</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="main.js"></script>
+</head>
+<body>
+  <main class="panel" data-tauri-drag-region>
+    <header class="bar" data-tauri-drag-region>
+      <span class="mode" id="mode" data-tauri-drag-region>…</span>
+      <span class="hud" id="hud" aria-hidden="true"></span>
+    </header>
+    <p class="notice" id="notice" role="status" hidden></p>
+    <section class="captions" aria-label="Phụ đề song ngữ" data-tauri-drag-region>
+      <p class="line source" id="source" lang="mul" data-tauri-drag-region><span></span></p>
+      <p class="line translation" id="translation" lang="mul" data-tauri-drag-region><span></span></p>
+    </section>
+  </main>
+</body>
+</html>
